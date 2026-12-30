@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>eDak — Secure File Portal</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 32px auto; padding: 0 16px; color: #222; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 20px; margin-bottom: 20px; }
+    button { background: #1a73e8; color: #fff; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+    button.danger { background: #d93025; }
+    input[type="text"], input[type="file"] { width: 100%; padding: 8px; margin: 6px 0 12px; box-sizing: border-box; }
+    .file-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; }
+    .hidden { display: none; }
+    #status { font-size: 13px; color: #0b8043; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h2>eDak Portal</h2>
+
+  <div id="logged-out-view" class="card">
+    <p>Sign in with your Google account to upload and access shared files.</p>
+    <button id="login-btn">Sign in with Google</button>
+  </div>
+
+  <div id="logged-in-view" class="hidden">
+    <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
+      <div><strong id="user-name"></strong><br><small id="user-email"></small></div>
+      <button id="logout-btn" class="danger">Sign out</button>
+    </div>
+
+    <div class="card">
+      <h3>Upload New File (PDF / Image)</h3>
+      <label>Document Title</label>
+      <input type="text" id="file-title" placeholder="e.g., Circular Jan 2027" />
+      <label>Select File</label>
+      <input type="file" id="file-input" accept=".pdf,image/*" />
+      <label>Share with Groups:</label>
+      <div id="groups-checkboxes" style="margin: 8px 0 14px;">Loading groups...</div>
+      <button id="upload-btn">Upload to eDak</button>
+      <div id="status"></div>
+    </div>
+
+    <div class="card">
+      <h3>My Accessible Files</h3>
+      <div id="files-list">Loading files...</div>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://fwkukunbbymydgmdwebe.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_-McJKX-j5ocyGEkXejBVOw_59y9bV9y';
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let currentUser = null;
+
+    document.getElementById('login-btn').onclick = () =>
+      sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: window.location.href.split('#')[0] } });
+
+    document.getElementById('logout-btn').onclick = async () => {
+      await sb.auth.signOut();
+      location.reload();
+    };
+
+    sb.auth.onAuthStateChange(async (_event, session) => {
+      currentUser = session?.user || null;
+      document.getElementById('logged-out-view').classList.toggle('hidden', !!currentUser);
+      document.getElementById('logged-in-view').classList.toggle('hidden', !currentUser);
+      if (currentUser) {
+        document.getElementById('user-name').textContent = currentUser.user_metadata?.full_name || 'User';
+        document.getElementById('user-email').textContent = currentUser.email;
+        await loadGroups();
+        await loadFiles();
+      }
+    });
+
+    async function loadGroups() {
+      const { data: groups } = await sb.from('groups').select('id, name').order('name');
+      const box = document.getElementById('groups-checkboxes');
+      if (!groups?.length) { box.textContent = 'No groups found.'; return; }
+      box.innerHTML = groups.map(g =>
+        `<label style="margin-right:14px;"><input type="checkbox" class="group-cb" value="${g.id}" checked /> ${g.name}</label>`
+      ).join('');
+    }
+
+    async function loadFiles() {
+      const { data: files, error } = await sb.from('files').select('*').order('created_at', { ascending: false });
+      const list = document.getElementById('files-list');
+      if (error || !files?.length) { list.textContent = 'No files available yet.'; return; }
+      list.innerHTML = files.map(f => `
+        <div class="file-row">
+          <div><strong>${f.title}</strong><br><small>${(f.size_bytes / 1024).toFixed(1)} KB • ${new Date(f.created_at).toLocaleDateString()}</small></div>
+          <button onclick="viewFile('${f.id}')">View</button>
+        </div>
+      `).join('');
+    }
+
+    document.getElementById('upload-btn').onclick = async () => {
+      const status = document.getElementById('status');
+      const file = document.getElementById('file-input').files[0];
+      const title = document.getElementById('file-title').value.trim() || file?.name;
+      const selectedGroups = [...document.querySelectorAll('.group-cb:checked')].map(el => el.value);
+
+      if (!file) { status.textContent = 'Please select a file first.'; return; }
+      status.textContent = '1/3 Requesting secure upload link...';
+
+      // 1. Ask Edge Function for presigned PUT URL
+      const { data: presign, error: fnErr } = await sb.functions.invoke('get-upload-url', {
+        body: { filename: file.name, contentType: file.type || 'application/octet-stream' }
+      });
+      if (fnErr || !presign?.uploadUrl) { status.textContent = 'Error getting upload URL: ' + (fnErr?.message || presign?.error); return; }
+
+      // 2. Upload file directly to Cloudflare R2
+      status.textContent = '2/3 Uploading directly to Cloudflare R2...';
+      const putRes = await fetch(presign.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file
+      });
+      if (!putRes.ok) { status.textContent = 'R2 upload failed: ' + putRes.statusText; return; }
+
+      // 3. Save file record & group shares in Supabase
+      status.textContent = '3/3 Saving metadata & permissions...';
+      const { data: inserted, error: dbErr } = await sb.from('files').insert({
+        title,
+        r2_key: presign.r2Key,
+        mime_type: file.type || 'application/octet-stream',
+        size_bytes: file.size,
+        uploaded_by: currentUser.id
+      }).select().single();
+
+      if (dbErr) { status.textContent = 'DB error: ' + dbErr.message; return; }
+
+      if (selectedGroups.length > 0) {
+        await sb.from('file_shares').insert(selectedGroups.map(gid => ({ file_id: inserted.id, group_id: gid })));
+      }
+
+      status.textContent = 'Uploaded & shared successfully!';
+      document.getElementById('file-title').value = '';
+      document.getElementById('file-input').value = '';
+      await loadFiles();
+    };
+
+    window.viewFile = async (fileId) => {
+      const { data, error } = await sb.functions.invoke('get-view-url', { body: { fileId } });
+      if (error || !data?.viewUrl) { alert('Access denied or error: ' + (error?.message || data?.error)); return; }
+      window.open(data.viewUrl, '_blank');
+    };
+  </script>
+</body>
+</html>
