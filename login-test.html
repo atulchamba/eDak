@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Supabase Google Login Test</title>
+  <!-- Load Supabase JS SDK directly from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 480px;
+      margin: 60px auto;
+      padding: 24px;
+      border: 1px solid #ddd;
+      border-radius: 12px;
+      text-align: center;
+    }
+    button {
+      padding: 12px 20px;
+      font-size: 16px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      margin: 8px;
+    }
+    #login-btn { background: #1a73e8; color: #fff; }
+    #logout-btn { background: #e53935; color: #fff; }
+    .hidden { display: none; }
+    #status { margin-top: 16px; font-size: 14px; color: #444; }
+  </style>
+</head>
+<body>
+  <h2>Milestone 1: Login Test</h2>
+
+  <div id="logged-out-view">
+    <p>Click below to test Google Sign-In via Supabase.</p>
+    <button id="login-btn">Sign in with Google</button>
+  </div>
+
+  <div id="logged-in-view" class="hidden">
+    <p><strong>Welcome!</strong></p>
+    <p id="user-name"></p>
+    <p id="user-email"></p>
+    <p style="font-size:12px; color:#666;">User ID: <span id="user-id"></span></p>
+    <button id="logout-btn">Sign out</button>
+  </div>
+
+  <div id="status"></div>
+
+  <script>
+    // Replace these two values from Supabase -> Project Settings -> API
+    const SUPABASE_URL = 'https://fwkukunbbymydgmdwebe.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_-McJKX-j5ocyGEkXejBVOw_59y9bV9y';
+
+    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const loggedOutView = document.getElementById('logged-out-view');
+    const loggedInView = document.getElementById('logged-in-view');
+    const statusEl = document.getElementById('status');
+
+    function showUser(user) {
+      if (user) {
+        loggedOutView.classList.add('hidden');
+        loggedInView.classList.remove('hidden');
+        document.getElementById('user-name').textContent = user.user_metadata?.full_name || '';
+        document.getElementById('user-email').textContent = user.email;
+        document.getElementById('user-id').textContent = user.id;
+        statusEl.textContent = 'Signed in successfully.';
+      } else {
+        loggedOutView.classList.remove('hidden');
+        loggedInView.classList.add('hidden');
+        statusEl.textContent = '';
+      }
+    }
+
+    // 1. Trigger Google login popup / redirect
+    document.getElementById('login-btn').addEventListener('click', async () => {
+      statusEl.textContent = 'Redirecting to Google...';
+      const { error } = await supabaseClient.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.href.split('#')[0] // returns right back to this page
+        }
+      });
+      if (error) statusEl.textContent = 'Error: ' + error.message;
+    });
+
+    // 2. Sign out
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+      await supabaseClient.auth.signOut();
+      showUser(null);
+    });
+
+    // 3. Check current session on page load & whenever login state changes
+    supabaseClient.auth.getSession().then(({ data: { session } }) => {
+      showUser(session?.user || null);
+    });
+
+    supabaseClient.auth.onAuthStateChange((_event, session) => {
+      showUser(session?.user || null);
+    });
+  </script>
+</body>
+</html>
