@@ -1,4 +1,4 @@
 window.EDAK_CONFIG = {
   SUPABASE_URL: 'https://fwkukunbbymydgmdwebe.supabase.co',
-  SUPABASE_ANON_KEY: 'PASTE_YOUR_ANON_OR_PUBLISHABLE_KEY_ONCE'
+  SUPABASE_ANON_KEY: 'sb_publishable_-McJKX-j5ocyGEkXejBVOw_59y9bV9y'
 };
