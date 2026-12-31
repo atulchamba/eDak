@@ -48,16 +48,13 @@ function replaceOnce(text, from, to, where) {
 
 function rewriteSiteUrls(html) {
   return html
-    // External shareable links sent over WhatsApp / Gmail keep the full eDak URL
-    .split('https:\\/\\/atulchamba.github.io/DIET-Chamba-WebSite/staff.html?open=')
-    .join('https://atulchamba.github.io/eDak/staff.html?open=')
-    .split('https://atulchamba.github.io/DIET-Chamba-WebSite/staff.html?open=')
-    .join('https://atulchamba.github.io/eDak/staff.html?open=')
-    // Escaped home link (Admin.html HOME_URL)
+    // Internal links, icons, and pages.js (run BEFORE restoring external share links)
+    .split('https:\\/\\/atulchamba.github.io/DIET-Chamba-WebSite/staff.html?open=').join('__EDAK_OPEN__')
+    .split('https://atulchamba.github.io/DIET-Chamba-WebSite/staff.html?open=').join('__EDAK_OPEN__')
     .split('https:\\/\\/atulchamba.github.io/DIET-Chamba-WebSite/').join('./')
-    // Internal links, icons, and pages.js
     .split('https://atulchamba.github.io/DIET-Chamba-WebSite/').join('./')
     .split('https://atulchamba.github.io/eDak/').join('./')
+    .split('__EDAK_OPEN__').join('https://atulchamba.github.io/eDak/staff.html?open=')
     // SiteEditorUi display text & link validator regex
     .split('atulchamba.github.io/DIET-Chamba-WebSite/').join('atulchamba.github.io/eDak/')
     .split('DIET-Chamba-WebSite\\/?').join('eDak\\/?');
