@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Supabase + Cloudflare R2 drop-in replacement for Apps Script staff-api.js (Step 8).
+ * Supabase + Cloudflare R2 drop-in replacement for Apps Script staff-api.js (Step 9).
  * Routes Admin.html & Members.html server calls (google.script.run.staffCall) to Supabase RPCs
  * and R2 Edge Functions. Includes full client-side validation & preview for all 5 Excel importers.
  */
@@ -96,6 +96,62 @@
       bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
     }
     return btoa(bin);
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(String(b64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function isInlineViewable(mime) {
+    const m = String(mime || '').toLowerCase();
+    return m === 'application/pdf' || m.indexOf('image/') === 0 || m.indexOf('text/') === 0;
+  }
+
+  async function invokeFn(name, body) {
+    const { data, error } = await sb.functions.invoke(name, { body: body });
+    if (error) {
+      let detail = error.message || ('Function error in ' + name);
+      try {
+        if (error.context && typeof error.context.json === 'function') {
+          const j = await error.context.json();
+          if (j && j.error) detail = j.error;
+        }
+      } catch (_e) { /* keep original error message */ }
+      throw new Error(detail);
+    }
+    if (data && data.error) throw new Error(data.error);
+    return data;
+  }
+
+  async function uploadFileToR2(fileName, mimeType, base64Data) {
+    const bytes = base64ToBytes(base64Data);
+    if (!bytes.byteLength) throw new Error('The selected file appears to be empty.');
+    if (bytes.byteLength > 10 * 1024 * 1024) throw new Error('Maximum file size is 10 MB.');
+    const mime = String(mimeType || 'application/octet-stream').trim() || 'application/octet-stream';
+    const signed = await invokeFn('get-upload-url', {
+      filename: String(fileName || 'document.bin'),
+      contentType: mime,
+      sizeBytes: bytes.byteLength
+    });
+    if (!signed || !signed.uploadUrl || !signed.r2Key) {
+      throw new Error('Could not obtain a signed upload link from R2.');
+    }
+    const putRes = await fetch(signed.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': signed.contentType || mime },
+      body: bytes
+    });
+    if (!putRes.ok) {
+      throw new Error('R2 file upload failed (HTTP ' + putRes.status + '). Check bucket CORS and try again.');
+    }
+    return {
+      r2Key: signed.r2Key,
+      sizeBytes: bytes.byteLength,
+      mimeType: signed.contentType || mime
+    };
   }
 
   function docOfKey(key) { return String(key || '').split('@')[0]; }
@@ -800,23 +856,102 @@
       if (!data || !data.length) throw new Error('This letter is not in the diary yet, or you do not keep this office register.');
       return { message: 'Diary No. ' + no + ' saved.' };
     },
-    async openDocument(fileId, original) {
-      const { data, error } = await sb.functions.invoke('get-view-url', {
-        body: { fileId: String(fileId || ''), original: !!original }
-      });
-      if (error || !data || !data.viewUrl) {
-        throw new Error((error && error.message) || (data && data.error) || 'You cannot open this document.');
+    // Documents & R2 storage (Step 9)
+    async saveDocument(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.data) throw new Error('Choose a file to upload.');
+      const up = await uploadFileToR2(p.fileName, p.mimeType, p.data);
+      delete p.data;
+      p.r2Key = up.r2Key;
+      p.sizeBytes = up.sizeBytes;
+      p.mimeType = up.mimeType;
+      return rpcCall('doc_save', { p_payload: p, p_is_office: false });
+    },
+    async saveOfficeDocument(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.data) throw new Error('Choose a file to upload.');
+      const up = await uploadFileToR2(p.fileName, p.mimeType, p.data);
+      delete p.data;
+      p.r2Key = up.r2Key;
+      p.sizeBytes = up.sizeBytes;
+      p.mimeType = up.mimeType;
+      return rpcCall('doc_save', { p_payload: p, p_is_office: true });
+    },
+    async addEnclosure(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.data) throw new Error('Choose an enclosure file.');
+      const up = await uploadFileToR2(p.fileName, p.mimeType, p.data);
+      delete p.data;
+      p.r2Key = up.r2Key;
+      p.sizeBytes = up.sizeBytes;
+      p.mimeType = up.mimeType;
+      return rpcCall('doc_add_enclosure', { p_payload: p });
+    },
+    async updateDocumentMetadata(docId, fields) {
+      const f = Object.assign({}, fields || {});
+      if (f.file && f.file.data) {
+        const up = await uploadFileToR2(f.file.fileName, f.file.mimeType, f.file.data);
+        f.r2Key = up.r2Key;
+        f.sizeBytes = up.sizeBytes;
+        f.mimeType = up.mimeType;
+        f.uploadedFileName = f.file.fileName;
       }
+      delete f.file;
+      return rpcCall('doc_update_metadata', { p_doc_id: String(docId || ''), p_fields: f });
+    },
+    updateDocumentStatus: function(docId, visibility, status, privacy) {
+      return rpcCall('doc_update_status', {
+        p_doc_id: String(docId || ''),
+        p_visibility: String(visibility || 'Private'),
+        p_status: String(status || 'Draft'),
+        p_privacy: privacy || null
+      });
+    },
+    setOfficeDocument: function(docId, visibility, status, privacy) {
+      return rpcCall('doc_update_status', {
+        p_doc_id: String(docId || ''),
+        p_visibility: String(visibility || 'Private'),
+        p_status: String(status || 'Draft'),
+        p_privacy: privacy || null
+      });
+    },
+    deleteDocument: function(docId) {
+      return rpcCall('doc_delete', { p_doc_id: String(docId || '') });
+    },
+    toggleLike: function(docId) {
+      return rpcCall('doc_toggle_like', { p_doc_id: String(docId || '') });
+    },
+    async openDocument(fileId, original) {
+      const data = await invokeFn('get-view-url', {
+        fileId: String(fileId || ''),
+        original: !!original
+      });
+      if (data.legacyDriveFileId && !data.viewUrl) {
+        return {
+          name: data.name || 'document',
+          title: data.title || '',
+          mimeType: data.mimeType || 'application/octet-stream',
+          reason: 'type',
+          canSave: false
+        };
+      }
+      if (!data.viewUrl) throw new Error('You cannot open this document.');
       const res = await fetch(data.viewUrl);
-      if (!res.ok) throw new Error('Could not download the file (' + res.status + ').');
+      if (!res.ok) throw new Error('Could not download the file from R2 (HTTP ' + res.status + ').');
       const buf = await res.arrayBuffer();
-      return {
+      const mime = data.mimeType || res.headers.get('Content-Type') || 'application/octet-stream';
+      const out = {
         name: data.name || 'document',
         title: data.title || '',
-        mimeType: data.mimeType || res.headers.get('Content-Type') || 'application/octet-stream',
+        mimeType: mime,
         data: arrayBufferToBase64(buf),
-        canSave: data.canSave !== false
+        canSave: data.canSave !== false,
+        converted: false
       };
+      if (!original && !isInlineViewable(mime)) {
+        out.reason = 'type';
+      }
+      return out;
     }
   };
 
