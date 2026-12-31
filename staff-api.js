@@ -1,22 +1,22 @@
 'use strict';
 /*
- * Lets the staff pages (Administration and the Staff area) run on the website itself instead of
- * on script.google.com, so they open full screen in the installed app without Chrome's address bar.
- * Loaded first by admin.html and staff-area.html, which tools/build-staff-pages.js makes from
- * apps-script/Admin.html and Members.html. Those pages talk to the server only through
- * google.script.run.staffCall(session, name, args); this file sends those calls to the website's
- * Apps Script as JSON (websiteApi_ in apps-script/StaffSignIn.gs) and returns the answers.
+ * Supabase + Cloudflare R2 drop-in replacement for the legacy Apps Script staff-api.js.
+ * Admin.html and Members.html continue calling google.script.run.staffCall(session, fn, args)
+ * unchanged; calls route directly to Supabase Auth, Postgres RPCs, and R2 Edge Functions.
  */
 (function() {
-  // The website's Apps Script web app (runs as the website owner; checks every sign-in session).
-  const API_URL = 'https://script.google.com/macros/s/AKfycbwB2rDUAMR5ONnpwNdgiE5Jr6ok-08Ypo_eV1PlsrAzHpPRcyENtN0wGoZQpcHjLbJk/exec';
-  // Shared with staff.js: this device's sign-in { session, page, email, seen }, the email to offer
-  // when it runs out, and the first page's data that came with the sign-in.
   const STORE = 'dietStaff';
   const HINT = 'dietStaffHint';
-  const FIRST = 'dietStaffFirst';
-  const SESSION_MS = (6 * 60 - 5) * 60000;   // the server keeps a sign-in 6 hours after its last use
   const PAGES = { admin: 'admin.html', members: 'staff-area.html' };
+
+  const cfg = window.EDAK_CONFIG;
+  const anonKey = cfg && (cfg.SUPABASE_ANON_KEY || cfg.SUPABASE_PUBLISHABLE_KEY || '');
+  if (!cfg || !cfg.SUPABASE_URL || !anonKey || String(anonKey).indexOf('PASTE_') !== -1 ||
+      !window.supabase || typeof window.supabase.createClient !== 'function') {
+    location.replace('staff.html');
+    return;
+  }
+  const sb = window.supabase.createClient(cfg.SUPABASE_URL, anonKey);
 
   function saved() {
     try { return JSON.parse(localStorage.getItem(STORE) || 'null') || {}; } catch (e) { return {}; }
@@ -24,7 +24,6 @@
   function forget() {
     try { localStorage.removeItem(STORE); } catch (e) { /* nothing saved */ }
   }
-  /** The sign-in has run out: the sign-in page offers the same account again. */
   function toSignIn() {
     const email = saved().email;
     forget();
@@ -32,77 +31,194 @@
     location.replace('staff.html');
   }
 
-  /** Sends one request to the Apps Script and returns its answer (or throws a plain message). */
-  let waiting = 0;   // requests on their way: the page is not loaded again meanwhile (newestPage)
-  function api(request) {
-    waiting++;
-    const done = function() { waiting--; };
-    const answer = ask(request);
-    answer.then(done, done);
-    return answer;
+  let currentSession = null;
+  let currentProfile = null;
+  let waiting = 0;
+  window.EDAK_MISSING_HANDLERS = new Set();
+
+  // Gate page boot on a valid Supabase session & staff authorization profile.
+  const ready = (async function boot() {
+    const res = await sb.auth.getSession();
+    if (!res || res.error || !res.data || !res.data.session) { toSignIn(); throw new Error('Not signed in'); }
+    currentSession = res.data.session;
+
+    const rpc = await sb.rpc('my_access_profile');
+    if (rpc.error || !rpc.data || !rpc.data.can_sign_in) {
+      await sb.auth.signOut().catch(function() {});
+      toSignIn();
+      throw new Error('Not registered');
+    }
+    currentProfile = rpc.data;
+
+    try {
+      localStorage.setItem(STORE, JSON.stringify({
+        page: currentProfile.page,
+        email: currentProfile.email,
+        name: currentProfile.name,
+        role: currentProfile.role,
+        isAdmin: !!currentProfile.is_admin,
+        seen: Date.now()
+      }));
+    } catch (e) { /* storage blocked */ }
+
+    if (window.STAFF_PAGE === 'admin' && currentProfile.page !== 'admin') {
+      location.replace(PAGES.members);
+      throw new Error('Redirecting to staff area');
+    }
+    return currentProfile;
+  })();
+
+  sb.auth.onAuthStateChange(function(event, session) {
+    currentSession = session;
+    if (event === 'SIGNED_OUT') toSignIn();
+  });
+
+  function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
   }
-  function ask(request) {
-    return fetch(API_URL, {
-      method: 'POST',
-      // text/plain keeps this a "simple" request: no CORS preflight, which Apps Script can't answer.
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(request),
-      credentials: 'omit',
-      redirect: 'follow'
-    }).then(function(res) {
-      return res.text();
-    }, function() {
-      throw new Error('Could not reach the server. Check the internet connection and try again.');
-    }).then(function(text) {
-      let answer;
-      try { answer = JSON.parse(text); } catch (e) {
-        throw new Error('The server is being updated. Please try again in a few minutes.');
+
+  function docOfKey(key) {
+    return String(key || '').split('@')[0];
+  }
+
+  function typedNumber(v) {
+    return String(v == null ? '' : v).trim().slice(0, 60)
+      .replace(/^(no\.?|dy\.?\s*no\.?|diary\s*no\.?)\s*/i, '').trim();
+  }
+
+  // Verified server function handlers (expanded step by step in Steps 8 & 9).
+  const HANDLERS = {
+    async addSchoolStaff(entries) {
+      if (!Array.isArray(entries) || !entries.length) throw new Error('There is nobody to add.');
+      if (entries.length > 5) throw new Error('At most 5 people in one call.');
+      const added = [];
+      const errors = [];
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i] || {};
+        try {
+          const { error } = await sb.rpc('add_school_staff', {
+            p_email: entry.email || '',
+            p_name: entry.name || '',
+            p_designation: entry.designation || '',
+            p_mobile: entry.mobile || '',
+            p_interventions: Array.isArray(entry.interventions) ? entry.interventions : []
+          });
+          if (error) throw new Error(error.message);
+          added.push(String(entry.name || entry.email || 'Staff'));
+        } catch (e) {
+          if (entries.length === 1 && !entry.sheetRow) throw e;
+          errors.push({ row: Number(entry.sheetRow) || i + 2, message: e.message || String(e) });
+        }
       }
-      if (!answer || answer.ok !== true) throw new Error((answer && answer.error) || 'Something went wrong.');
-      return answer;
-    });
+      return {
+        added: added.length,
+        errors: errors,
+        message: added.length
+          ? added.join(', ') + (added.length === 1 ? ' was' : ' were') + ' added. You can choose them in Assign.'
+          : 'Nobody was added.'
+      };
+    },
+
+    async setSchoolInterventions(email, interventions) {
+      const { data, error } = await sb.rpc('set_school_interventions', {
+        p_email: email || '',
+        p_interventions: Array.isArray(interventions) ? interventions : []
+      });
+      if (error) throw new Error(error.message);
+      return data;
+    },
+
+    async removeSchoolStaff(email) {
+      const { data, error } = await sb.rpc('remove_school_staff', { p_email: email || '' });
+      if (error) throw new Error(error.message);
+      return data;
+    },
+
+    async setDiaryNumber(docId, diaryNo, office) {
+      const id = docOfKey(docId);
+      const no = typedNumber(diaryNo);
+      if (!no) throw new Error('Type the diary number from the office diary.');
+      const targetOffice = /^(SCHOOL|BPO|BEEO):/.test(String(office || '')) ? String(office) : 'DIET';
+      const { data, error } = await sb.from('diary_register')
+        .update({ diary_no: no })
+        .eq('document_id', id)
+        .eq('office', targetOffice)
+        .select('id');
+      if (error) throw new Error(error.message);
+      if (!data || !data.length) {
+        throw new Error('This letter is not in the diary yet, or you do not keep this office register.');
+      }
+      return { message: 'Diary No. ' + no + ' saved.' };
+    },
+
+    async declineCategoryRequest(requestId) {
+      const { data, error } = await sb.from('category_requests')
+        .update({ status: 'Declined', handled_by: currentProfile.email, handled_at: new Date().toISOString() })
+        .eq('id', String(requestId || ''))
+        .eq('status', 'Pending')
+        .select('category_asked_for')
+        .single();
+      if (error) throw new Error(error.message);
+      return { message: 'Request for "' + data.category_asked_for + '" declined. The document stays under Miscellaneous.' };
+    },
+
+    async openDocument(fileId, original) {
+      const { data, error } = await sb.functions.invoke('get-view-url', {
+        body: { fileId: String(fileId || ''), original: !!original }
+      });
+      if (error || !data || !data.viewUrl) {
+        throw new Error((error && error.message) || (data && data.error) || 'You cannot open this document.');
+      }
+      // Fetches R2 signed URL bytes as base64 for ViewerUi.html compatibility (requires R2 GET CORS).
+      const res = await fetch(data.viewUrl);
+      if (!res.ok) throw new Error('Could not download the file (' + res.status + ').');
+      const buf = await res.arrayBuffer();
+      return {
+        name: data.name || 'document',
+        title: data.title || '',
+        mimeType: data.mimeType || res.headers.get('Content-Type') || 'application/octet-stream',
+        data: arrayBufferToBase64(buf),
+        canSave: data.canSave !== false
+      };
+    }
+  };
+
+  async function dispatch(fn, args) {
+    waiting++;
+    try {
+      await ready;
+      const handler = HANDLERS[fn];
+      if (!handler) {
+        window.EDAK_MISSING_HANDLERS.add(fn);
+        console.warn('[eDak migration] Unmapped server call:', fn, args);
+        throw new Error('This action (' + fn + ') has not been migrated to Supabase yet.');
+      }
+      return await handler.apply(null, args);
+    } finally {
+      waiting--;
+    }
   }
-
-  const session = String(saved().session || '');
-  if (!/^[a-f0-9]{64}$/.test(session)) { toSignIn(); return; }
-  if (saved().seen && Date.now() - saved().seen > SESSION_MS) { toSignIn(); return; }
-
-  /** Notes that the server has just accepted this sign-in, which keeps it alive 6 more hours. */
-  function noteSeen() {
-    const s = saved();
-    if (s.session !== session) return;   // signed out or switched account in another tab
-    s.seen = Date.now();
-    try { localStorage.setItem(STORE, JSON.stringify(s)); } catch (e) { /* only a help */ }
-  }
-
-  // The data that came with the sign-in (staff.js), used once, for this page's first requests.
-  let first = null;
-  try {
-    first = JSON.parse(sessionStorage.getItem(FIRST) || 'null');
-    sessionStorage.removeItem(FIRST);
-  } catch (e) { first = null; }
-  if (!first || first.session !== session || Date.now() - first.at > 60000) first = null;
-  const ready = first && Array.isArray(first.answers) ? first.answers : [];
-
-  /** One server function: from the data that came with the sign-in when it is there, else the server. */
-  function call(request) {
-    const i = request.args.length ? -1 : ready.findIndex(function(a) { return a.fn === request.fn; });
-    if (i !== -1) return Promise.resolve({ ok: true, result: ready.splice(i, 1)[0].result });
-    return api(request).then(function(answer) { noteSeen(); return answer; });
-  }
-
-  // Staff without a role have the Staff area only.
-  if (window.STAFF_PAGE === 'admin' && saved().page === 'members') { location.replace(PAGES.members); return; }
 
   window.STAFF_WEB = {
-    api: api,
-    session: function() { return session; },
-    /** Opens another staff page, or signs out ({ signout: '1' }). */
+    sb: function() { return sb; },
+    profile: function() { return currentProfile; },
+    api: function(req) {
+      return dispatch(req && req.fn, (req && req.args) || []).then(function(result) {
+        return { ok: true, result: result };
+      });
+    },
+    session: function() { return currentSession ? currentSession.access_token : ''; },
     open: function(fields, target) {
       fields = fields || {};
       if (String(fields.signout || '') === '1') {
         const done = function() { forget(); location.replace('./'); };
-        api({ api: 'signout', session: session }).then(done, done);
+        sb.auth.signOut().then(done, done);
         return;
       }
       const url = PAGES[String(fields.page || 'admin')] || PAGES.admin;
@@ -111,23 +227,23 @@
     }
   };
 
-  /** Works like Google's google.script.run, for the one function the staff pages call. */
   function runner(ok, fail, user) {
     return new Proxy({}, {
-      get: function(target, name) {
+      get: function(_target, name) {
         if (name === 'withSuccessHandler') return function(f) { return runner(f, fail, user); };
         if (name === 'withFailureHandler') return function(f) { return runner(ok, f, user); };
         if (name === 'withUserObject') return function(u) { return runner(ok, fail, u); };
         if (typeof name !== 'string') return undefined;
         return function() {
           const args = Array.prototype.slice.call(arguments);
-          const request = name === 'staffCall'
-            ? { api: 'call', session: args[0], fn: args[1], args: args[2] || [] }
-            : { api: 'call', session: session, fn: name, args: args };
-          call(request).then(function(answer) {
-            if (ok) ok(answer.result, user);
+          const fn = name === 'staffCall' ? args[1] : name;
+          const fnArgs = name === 'staffCall' ? (args[2] || []) : args;
+          dispatch(fn, fnArgs).then(function(result) {
+            if (ok) ok(result, user);
           }, function(err) {
-            if (/sign-in has run out/i.test(err.message)) { toSignIn(); return; }
+            const msg = err && err.message ? err.message : '';
+            if (/not signed in|jwt expired/i.test(msg)) { toSignIn(); return; }
+            if (/not registered|redirecting to staff area/i.test(msg)) return;
             if (fail) fail(err, user);
             else console.error(err);
           });
@@ -136,15 +252,11 @@
     });
   }
 
-  /*
-   * The newest page (27 Dec 2026). A phone may use its own copy of the page for 10 minutes, and an app that comes
-   * back from the background shows the page as it was, so a change that was put live did not appear. The page
-   * asks the website which version is the newest, and loads itself again when nothing is open, typed or being sent.
-   */
+  // Preserved newestPage() auto-reload from original staff-api.js.
   (function newestPage() {
     const mine = (document.querySelector('meta[name="page-version"]') || {}).content;
     if (!mine) return;
-    const SEEN = 'dietStaffNewest';   // the versions this window had or was loaded again for: never twice, and never back
+    const SEEN = 'dietStaffNewest';
     const seen = function() { try { return JSON.parse(sessionStorage.getItem(SEEN) || '[]'); } catch (e) { return []; } };
     const note = function(v) { sessionStorage.setItem(SEEN, JSON.stringify(seen().filter(function(x) { return x !== v; }).concat(v).slice(-20))); };
     try { note(mine); } catch (e) { return; }
@@ -165,11 +277,12 @@
     const look = function() {
       if (document.hidden || newer || Date.now() - asked < 60000) { load(); return; }
       asked = Date.now();
-      // 'no-cache': the browser asks whether its copy is still the newest; unchanged, nothing is downloaded.
-      fetch(PAGES[window.STAFF_PAGE] || PAGES.members, { cache: 'no-cache' }).then(function(res) { return res.ok ? res.text() : ''; }).then(function(html) {
-        const now = (html.slice(0, 5000).match(/<meta name="page-version" content="(\w+)">/) || [])[1];
-        if (now && seen().indexOf(now) === -1) { newer = now; load(); }
-      }).catch(function() { /* no internet: asked again later */ });
+      fetch(PAGES[window.STAFF_PAGE] || PAGES.members, { cache: 'no-cache' })
+        .then(function(res) { return res.ok ? res.text() : ''; })
+        .then(function(html) {
+          const now = (html.slice(0, 5000).match(/<meta name="page-version" content="(\w+)">/) || [])[1];
+          if (now && seen().indexOf(now) === -1) { newer = now; load(); }
+        }).catch(function() { /* offline: asked again later */ });
     };
     setTimeout(look, 3000);
     document.addEventListener('visibilitychange', function() { if (!document.hidden) setTimeout(look, 300); });

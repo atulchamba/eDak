@@ -16,7 +16,18 @@ function esc(text) {
 // Administrators change them in Edit website (apps-script/SiteEditor.gs, which also cleans the text).
 // The page opens at once with the copy kept on this device, or with pages.js on a first visit, and
 // then asks for a newer one. If the server cannot be reached, nothing changes.
-const API_URL = 'https://script.google.com/macros/s/AKfycbwB2rDUAMR5ONnpwNdgiE5Jr6ok-08Ypo_eV1PlsrAzHpPRcyENtN0wGoZQpcHjLbJk/exec';
+function supabaseRest(path) {
+  const cfg = window.EDAK_CONFIG;
+  const key = cfg && (cfg.SUPABASE_ANON_KEY || cfg.SUPABASE_PUBLISHABLE_KEY);
+  if (!cfg || !cfg.SUPABASE_URL || !key || String(key).indexOf('PASTE_') !== -1) {
+    return Promise.resolve([]);
+  }
+  const base = String(cfg.SUPABASE_URL).replace(/\/+$/, '');
+  return fetch(base + '/rest/v1/' + path, {
+    headers: { apikey: key, Authorization: 'Bearer ' + key },
+    credentials: 'omit'
+  }).then(function(res) { return res.ok ? res.json() : []; });
+}
 const SITE_KEY = 'diet-chamba-site-v1';         // { n, at, site }: also written by Edit website after a Save
 const PREVIEW_KEY = 'diet-chamba-site-preview'; // the pages as they are in Edit website, not saved yet
 const PHOTOS = 'diet-chamba-photos';            // kept by sw.js; a photo never changes under its number
@@ -50,13 +61,13 @@ let lastCheck = 0;
 function checkForNewSite() {
   if (PREVIEW || Date.now() - lastCheck < CHECK_AFTER) return;
   lastCheck = Date.now();
-  fetch(API_URL + '?action=site&have=' + siteNumber, { credentials: 'omit' })
-    .then(function(res) { return res.json(); })
-    .then(function(answer) {
-      if (!answer || answer.ok !== true || !goodSite(answer.site) || answer.n === siteNumber) return;
-      site = answer.site;
-      siteNumber = answer.n;
-      try { localStorage.setItem(SITE_KEY, JSON.stringify({ n: answer.n, site: answer.site })); } catch (e) { /* asked for again next time */ }
+  supabaseRest('site_config?id=eq.1&select=version,site')
+    .then(function(rows) {
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row || !goodSite(row.site) || Number(row.version) === siteNumber) return;
+      site = row.site;
+      siteNumber = Number(row.version) || 0;
+      try { localStorage.setItem(SITE_KEY, JSON.stringify({ n: siteNumber, site: site })); } catch (e) { /* asked for again next time */ }
       showSite();
     })
     .catch(function() { /* offline, or the server is busy: the kept copy stays */ });
@@ -140,12 +151,12 @@ function getPhoto(id) {
   return store.then(function(cache) {
     return (cache ? cache.match(key) : Promise.resolve(null)).then(function(hit) {
       if (hit) return hit.text();
-      return fetch(API_URL + '?action=sitephoto&id=' + encodeURIComponent(id), { credentials: 'omit' })
-        .then(function(res) { return res.json(); })
-        .then(function(answer) {
-          if (!answer || answer.ok !== true || !answer.data) throw new Error('No photo');
-          if (cache) cache.put(key, new Response(answer.data)).catch(function() { /* no room: asked for again */ });
-          return answer.data;
+      return supabaseRest('site_photos?id=eq.' + encodeURIComponent(id) + '&select=data_base64')
+        .then(function(rows) {
+          const data = Array.isArray(rows) && rows[0] ? rows[0].data_base64 : '';
+          if (!data) throw new Error('No photo');
+          if (cache) cache.put(key, new Response(data)).catch(function() { /* no room: asked for again */ });
+          return data;
         });
     });
   });
