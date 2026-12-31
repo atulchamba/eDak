@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Supabase + Cloudflare R2 drop-in replacement for Apps Script staff-api.js (Step 9).
+ * Supabase + Cloudflare R2 drop-in replacement for Apps Script staff-api.js (Step 10).
  * Routes Admin.html & Members.html server calls (google.script.run.staffCall) to Supabase RPCs
  * and R2 Edge Functions. Includes full client-side validation & preview for all 5 Excel importers.
  */
@@ -151,6 +151,26 @@
       r2Key: signed.r2Key,
       sizeBytes: bytes.byteLength,
       mimeType: signed.contentType || mime
+    };
+  }
+
+  async function downloadSpecialR2(kind, ref, sub) {
+    const data = await invokeFn('get-view-url', {
+      kind: kind,
+      ref: String(ref || ''),
+      sub: String(sub || '')
+    });
+    if (!data.viewUrl) throw new Error(data.error || 'File not available.');
+    const res = await fetch(data.viewUrl);
+    if (!res.ok) throw new Error('Could not download file from R2 (HTTP ' + res.status + ').');
+    const buf = await res.arrayBuffer();
+    const mime = data.mimeType || res.headers.get('Content-Type') || 'application/octet-stream';
+    return {
+      name: data.name || 'document',
+      title: data.title || '',
+      mimeType: mime,
+      data: arrayBufferToBase64(buf),
+      canSave: data.canSave !== false
     };
   }
 
@@ -842,19 +862,191 @@
       return rpcCall('remove_school_staff', { p_email: email || '' });
     },
 
-    async setDiaryNumber(docId, diaryNo, office) {
-      const id = docOfKey(docId);
-      const no = typedNumber(diaryNo);
-      if (!no) throw new Error('Type the diary number from the office diary.');
-      const targetOffice = /^(SCHOOL|BPO|BEEO):/.test(String(office || '')) ? String(office) : 'DIET';
-      const { data, error } = await sb.from('diary_register')
-        .update({ diary_no: no })
-        .eq('document_id', id)
-        .eq('office', targetOffice)
-        .select('id');
-      if (error) throw new Error(error.message);
-      if (!data || !data.length) throw new Error('This letter is not in the diary yet, or you do not keep this office register.');
-      return { message: 'Diary No. ' + no + ' saved.' };
+    // Letters, Assignments, Diary & Despatch Registers (Step 10)
+    assignLetter: function(payload) {
+      return rpcCall('letter_assign', { p_payload: payload || {} });
+    },
+    reassignLetter: function(payload) {
+      return rpcCall('letter_reassign', { p_payload: payload || {} });
+    },
+    reportReceiptProblem: function(itemId, problem, note) {
+      return rpcCall('letter_report_problem', {
+        p_item_id: String(itemId || ''),
+        p_problem: String(problem || ''),
+        p_note: String(note || '')
+      });
+    },
+    setDiaryNumber: function(docId, diaryNo, office) {
+      return rpcCall('letter_set_diary_number', {
+        p_doc_id: docOfKey(docId),
+        p_diary_no: String(diaryNo || ''),
+        p_office: String(office || 'DIET')
+      });
+    },
+    enterInOfficeDiary: function(payload) {
+      return rpcCall('letter_enter_office_diary', { p_payload: payload || {} });
+    },
+    async submitLetterAction(payload) {
+      const p = Object.assign({}, payload || {});
+      const filesOut = [];
+      for (let i = 0; i < (p.files || []).length; i++) {
+        const f = p.files[i];
+        if (!f || !f.data) continue;
+        const up = await uploadFileToR2(f.fileName, f.mimeType, f.data);
+        filesOut.push({
+          fileName: f.fileName, mimeType: up.mimeType, r2Key: up.r2Key, sizeBytes: up.sizeBytes,
+          kind: f.kind || '', addressedTo: f.addressedTo || '', referenceNumber: f.referenceNumber || ''
+        });
+      }
+      const attsOut = [];
+      for (let i = 0; i < (p.attachments || []).length; i++) {
+        const a = p.attachments[i];
+        if (!a || !a.data) continue;
+        const up = await uploadFileToR2(a.fileName, a.mimeType, a.data);
+        attsOut.push({
+          fileName: a.fileName, mimeType: up.mimeType, r2Key: up.r2Key, sizeBytes: up.sizeBytes,
+          title: a.title || ''
+        });
+      }
+      p.files = filesOut;
+      p.attachments = attsOut;
+      return rpcCall('letter_submit_action', { p_payload: p });
+    },
+    reviewLetterAction: function(itemId, decision, comment, orders) {
+      return rpcCall('letter_review_action', {
+        p_item_id: String(itemId || ''),
+        p_decision: String(decision || 'close'),
+        p_comment: String(comment || ''),
+        p_orders: String(orders || '')
+      });
+    },
+    async recordLetterIssue(payload) {
+      const p = Object.assign({}, payload || {});
+      if (p.file && p.file.data) {
+        const up = await uploadFileToR2(p.file.fileName, p.file.mimeType, p.file.data);
+        p.signedR2Key = up.r2Key;
+        p.signedFileName = p.file.fileName;
+        p.signedMimeType = up.mimeType;
+        p.signedSizeBytes = up.sizeBytes;
+      }
+      delete p.file;
+      if (p.stampedCopy && p.stampedCopy.data) {
+        const upSoft = await uploadFileToR2('soft-copy.pdf', 'application/pdf', p.stampedCopy.data);
+        p.softCopyR2Key = upSoft.r2Key;
+      }
+      delete p.stampedCopy;
+      return rpcCall('letter_record_issue', { p_payload: p });
+    },
+    async uploadFinalLetter(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.file || !p.file.data) throw new Error('Choose the signed final letter.');
+      const up = await uploadFileToR2(p.file.fileName, p.file.mimeType, p.file.data);
+      return rpcCall('letter_upload_final', {
+        p_payload: {
+          documentId: p.documentId,
+          r2Key: up.r2Key,
+          fileName: p.file.fileName,
+          mimeType: up.mimeType,
+          sizeBytes: up.sizeBytes
+        }
+      });
+    },
+    async uploadSignedLetter(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.file || !p.file.data) throw new Error('Choose the signed letter file.');
+      const up = await uploadFileToR2(p.file.fileName, p.file.mimeType, p.file.data);
+      return rpcCall('letter_upload_signed', {
+        p_payload: {
+          documentId: p.documentId,
+          despatchNo: p.despatchNo || '',
+          issuedOn: p.issuedOn || '',
+          office: p.office || '',
+          r2Key: up.r2Key,
+          fileName: p.file.fileName,
+          mimeType: up.mimeType,
+          sizeBytes: up.sizeBytes
+        }
+      });
+    },
+    async recordOwnLetter(payload) {
+      const p = Object.assign({}, payload || {});
+      if (p.file && p.file.data) {
+        const up = await uploadFileToR2(p.file.fileName, p.file.mimeType, p.file.data);
+        p.r2Key = up.r2Key;
+        p.fileName = p.file.fileName;
+        p.mimeType = up.mimeType;
+        p.sizeBytes = up.sizeBytes;
+      }
+      delete p.file;
+      return rpcCall('letter_record_own', { p_payload: p });
+    },
+    async createNewLetter(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.file || !p.file.data) throw new Error('Choose the letter file.');
+      const up = await uploadFileToR2(p.file.fileName, p.file.mimeType, p.file.data);
+      p.r2Key = up.r2Key;
+      p.fileName = p.file.fileName;
+      p.mimeType = up.mimeType;
+      p.sizeBytes = up.sizeBytes;
+      delete p.file;
+      return rpcCall('letter_create_new', { p_payload: p });
+    },
+    saveLetterForLater: function(payload) {
+      return rpcCall('letter_save_later', { p_payload: payload || {} });
+    },
+    async addSavedFile(payload) {
+      const p = Object.assign({}, payload || {});
+      if (!p.data) throw new Error('Missing attachment data.');
+      const up = await uploadFileToR2(p.fileName, p.mimeType, p.data);
+      delete p.data;
+      p.r2Key = up.r2Key;
+      p.mimeType = up.mimeType;
+      return rpcCall('letter_add_saved_file', { p_payload: p });
+    },
+    getSavedLetter: function(key) {
+      return rpcCall('letter_get_saved', { p_key: String(key || '') });
+    },
+    deleteSavedLetter: function(key) {
+      return rpcCall('letter_delete_saved', { p_key: String(key || '') });
+    },
+    getUnsignedLetter: function(docId) {
+      return rpcCall('letter_get_unsigned', { p_doc_id: String(docId || '') });
+    },
+    getSavedFile: function(key, id) {
+      return downloadSpecialR2('saved_file', key, id);
+    },
+    getOwnLetterFile: function(docId) {
+      return downloadSpecialR2('own_letter', docId);
+    },
+    getUnsignedCopy: function(docId) {
+      return downloadSpecialR2('unsigned_copy', docId);
+    },
+    letterDraftForStamp: function(docId) {
+      return downloadSpecialR2('despatch_draft', docId);
+    },
+    lookupDocumentsBySerial: function(text) {
+      return rpcCall('letter_lookup_serials', { p_text: String(text || '') });
+    },
+    forwardLetter: function(payload) {
+      const p = payload || {};
+      return rpcCall('letter_forward', { p_doc_id: String(p.documentId || ''), p_to: Array.isArray(p.to) ? p.to : [] });
+    },
+    async getOfficeLetterhead(office) {
+      const meta = await rpcCall('office_letterhead_get', { p_office: String(office || '') });
+      if (!meta || !meta.hasImage) return { data: '', heading: (meta && meta.heading) || [] };
+      const img = await downloadSpecialR2('letterhead', office);
+      return { data: img.data || '', heading: meta.heading || [] };
+    },
+    async saveOfficeLetterhead(payload) {
+      const p = payload || {};
+      if (!p.data) throw new Error('Choose a letterhead image.');
+      const up = await uploadFileToR2('letterhead.png', 'image/png', p.data);
+      const meta = await rpcCall('office_letterhead_save', { p_office: String(p.office || ''), p_r2_key: up.r2Key, p_ratio: null });
+      return { data: p.data, heading: (meta && meta.heading) || [] };
+    },
+    async removeOfficeLetterhead(office) {
+      const meta = await rpcCall('office_letterhead_remove', { p_office: String(office || '') });
+      return { data: '', heading: (meta && meta.heading) || [] };
     },
     // Documents & R2 storage (Step 9)
     async saveDocument(payload) {
@@ -922,6 +1114,9 @@
       return rpcCall('doc_toggle_like', { p_doc_id: String(docId || '') });
     },
     async openDocument(fileId, original) {
+      const fid = String(fileId || '');
+      if (fid.indexOf('drsoft_') === 0) return downloadSpecialR2('despatch_soft', fid.slice(7));
+      if (fid.indexOf('drsigned_') === 0) return downloadSpecialR2('despatch_signed', fid.slice(9));
       const data = await invokeFn('get-view-url', {
         fileId: String(fileId || ''),
         original: !!original
@@ -963,7 +1158,7 @@
       if (!handler) {
         window.EDAK_MISSING_HANDLERS.add(fn);
         console.warn('[eDak migration] Unmapped server call:', fn, args);
-        throw new Error('This action (' + fn + ') is scheduled for the next migration step (documents / R2 / letters).');
+        throw new Error('This action (' + fn + ') is scheduled for the next migration step (AI / PDF letters / Website Editor).');
       }
       return await handler.apply(null, args);
     } finally {
