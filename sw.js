@@ -2,7 +2,7 @@
 
 // Change this number whenever you want every device to drop its old cached files,
 // and change the ?v= numbers here and in index.html / staff.html to match.
-const CACHE = 'diet-chamba-v39';
+const CACHE = 'diet-chamba-v40';
 // Photos of the pages, kept by app.js; they stay when the files above change.
 const PHOTOS = 'diet-chamba-photos';
 const SHELL = [
@@ -14,7 +14,7 @@ const SHELL = [
   './pages.js?v=39',
   './app.js?v=39',
   './staff.js?v=39',
-  './staff-api.js?v=5',
+  './staff-api.js?v=6',
   './fonts/inter-latin.woff2',
   './manifest.webmanifest',
   './images/diet-saru.jpg',

@@ -1,13 +1,21 @@
 'use strict';
 /*
- * Supabase + Cloudflare R2 drop-in replacement for the legacy Apps Script staff-api.js.
- * Admin.html and Members.html continue calling google.script.run.staffCall(session, fn, args)
- * unchanged; calls route directly to Supabase Auth, Postgres RPCs, and R2 Edge Functions.
+ * Supabase + Cloudflare R2 drop-in replacement for Apps Script staff-api.js (Step 8).
+ * Routes Admin.html & Members.html server calls (google.script.run.staffCall) to Supabase RPCs
+ * and R2 Edge Functions. Includes full client-side validation & preview for all 5 Excel importers.
  */
 (function() {
   const STORE = 'dietStaff';
   const HINT = 'dietStaffHint';
   const PAGES = { admin: 'admin.html', members: 'staff-area.html' };
+  const SCHOOL_TYPES = ['GSSS', 'GHS', 'GMS', 'CGPS', 'GPS'];
+  const DEFAULT_DESIG = {
+    GSSS: 'Principal',
+    GHS: 'Headmaster',
+    GMS: 'Incharge',
+    CGPS: 'Centre Head Teacher',
+    GPS: 'Head Teacher'
+  };
 
   const cfg = window.EDAK_CONFIG;
   const anonKey = cfg && (cfg.SUPABASE_ANON_KEY || cfg.SUPABASE_PUBLISHABLE_KEY || '');
@@ -36,7 +44,6 @@
   let waiting = 0;
   window.EDAK_MISSING_HANDLERS = new Set();
 
-  // Gate page boot on a valid Supabase session & staff authorization profile.
   const ready = (async function boot() {
     const res = await sb.auth.getSession();
     if (!res || res.error || !res.data || !res.data.session) { toSignIn(); throw new Error('Not signed in'); }
@@ -73,6 +80,14 @@
     if (event === 'SIGNED_OUT') toSignIn();
   });
 
+  /* ---------------- shared helpers ---------------- */
+
+  async function rpcCall(name, params) {
+    const { data, error } = await sb.rpc(name, params || {});
+    if (error) throw new Error(error.message || ('Server error in ' + name));
+    return data;
+  }
+
   function arrayBufferToBase64(buf) {
     const bytes = new Uint8Array(buf);
     let bin = '';
@@ -83,17 +98,654 @@
     return btoa(bin);
   }
 
-  function docOfKey(key) {
-    return String(key || '').split('@')[0];
-  }
+  function docOfKey(key) { return String(key || '').split('@')[0]; }
 
   function typedNumber(v) {
     return String(v == null ? '' : v).trim().slice(0, 60)
       .replace(/^(no\.?|dy\.?\s*no\.?|diary\s*no\.?)\s*/i, '').trim();
   }
 
-  // Verified server function handlers (expanded step by step in Steps 8 & 9).
+  function cleanUdise(v) {
+    let d = String(v == null ? '' : v).replace(/\D/g, '');
+    if (d.length === 10 && d.charAt(0) === '2') d = '0' + d;
+    return d;
+  }
+
+  function cleanMobile(v) {
+    let d = String(v == null ? '' : v).replace(/\D/g, '');
+    if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1);
+    if (d.length === 12 && d.slice(0, 2) === '91') d = d.slice(2);
+    return /^[6-9]\d{9}$/.test(d) ? d : '';
+  }
+
+  function isValidEmail(v) {
+    const s = String(v == null ? '' : v).trim().toLowerCase();
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s);
+  }
+
+  function normYesNo(v) {
+    const s = String(v == null ? '' : v).trim().toLowerCase();
+    if (!s) return '';
+    if (/^(1|y|yes|true|pm\s*shri|cbse)$/.test(s)) return 'Yes';
+    if (/^(0|n|no|false|not applicable|na)$/.test(s)) return 'No';
+    return '';
+  }
+
+  function nameKey(n) {
+    return String(n || '').toLowerCase()
+      .replace(/\b(sh|shri|smt|dr|ms|mr|mrs|km|kumari)\b\.?/g, ' ')
+      .replace(/[^a-z]/g, '');
+  }
+
+  function stripCode(s) {
+    return String(s == null ? '' : s)
+      .replace(/\(\s*\d+\s*\)/g, '')
+      .replace(/\s*[-–,]+\s*\d[\d\s]*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function matchBlock(raw, blocks) {
+    const clean = stripCode(raw).toLowerCase();
+    if (!clean) return '';
+    const exact = blocks.find(function(b) { return b.toLowerCase() === clean; });
+    if (exact) return exact;
+    const prefix = blocks.find(function(b) { return clean.indexOf(b.toLowerCase()) === 0; });
+    if (prefix) return prefix;
+    const part = blocks.filter(function(b) { return clean.indexOf(b.toLowerCase()) !== -1; });
+    return part.length === 1 ? part[0] : '';
+  }
+
+  function isDeptGovtSchool(mgmt) {
+    const s = String(mgmt == null ? '' : mgmt).trim();
+    if (!s) return true;
+    if (/private|unaided|aided|unrecognized|madarsa|madrasa|\bkvs?\b|\bnvs?\b|\bjnv\b|sainik|railway|military|army|air\s*force|navy|navodaya|kendriya|central\s*govt/i.test(s)) {
+      return false;
+    }
+    if (/^\s*(1|2)\s*($|[-–.(:\s])/.test(s)) return true;
+    if (/department\s*of\s*education|dept\.?\s*of\s*education|tribal\s*welfare|state\s*govt/i.test(s)) return true;
+    return false;
+  }
+
+  function inferSchoolType(name) {
+    const s = String(name || '').toUpperCase().replace(/\./g, ' ').replace(/\s+/g, ' ').trim();
+    if (/\bGSSS\b|\bG\s*S\s*S\s*S\b|\bSR\s*SEC\b|\bSENIOR\s*SECONDARY\b/.test(s)) return 'GSSS';
+    if (/\bGHS\b|\bG\s*H\s*S\b|\bGOVT\s*HIGH\b|\bHIGH\s*SCHOOL\b/.test(s)) return 'GHS';
+    if (/\bGMS\b|\bG\s*M\s*S\b|\bGOVT\s*MIDDLE\b|\bMIDDLE\s*SCHOOL\b/.test(s)) return 'GMS';
+    if (/\bCGPS\b|\bGCPS\b|\bCENTRAL\s*PRIMARY\b|\bCENTRE\s*PRIMARY\b|\bC\s*G\s*P\s*S\b/.test(s)) return 'CGPS';
+    if (/\bGPS\b|\bG\s*P\s*S\b|\bGOVT\s*PRIMARY\b|\bPRIMARY\s*SCHOOL\b/.test(s)) return 'GPS';
+    return '';
+  }
+
+  function matchInterventions(raw, knownNames) {
+    const items = String(raw || '').split(/[;\n]+/).map(function(x) { return x.trim(); }).filter(Boolean);
+    const matched = [];
+    const unknown = [];
+    items.forEach(function(item) {
+      const t = item.toLowerCase();
+      const exact = knownNames.find(function(n) { return n.toLowerCase() === t; });
+      if (exact) { if (matched.indexOf(exact) === -1) matched.push(exact); return; }
+      const part = knownNames.filter(function(n) { return n.toLowerCase().indexOf(t) !== -1; });
+      if (part.length === 1) { if (matched.indexOf(part[0]) === -1) matched.push(part[0]); return; }
+      unknown.push(item);
+    });
+    return { matched: matched, unknown: unknown };
+  }
+
+  function pushError(errors, maxErrs, rowNum, message) {
+    if (errors.length < maxErrs) errors.push({ row: rowNum, message: message });
+  }
+
+  async function runInBatches(items, size, fn) {
+    const totals = { added: 0, changed: 0, same: 0 };
+    for (let i = 0; i < items.length; i += size) {
+      const res = await fn(items.slice(i, i + size));
+      totals.added += Number((res && res.added) || 0);
+      totals.changed += Number((res && res.changed) || 0);
+      totals.same += Number((res && res.same) || 0);
+    }
+    return totals;
+  }
+
+  async function fetchAllRows(table, selectCols) {
+    const out = [];
+    const step = 1000;
+    for (let from = 0; ; from += step) {
+      const { data, error } = await sb.from(table).select(selectCols).range(from, from + step - 1);
+      if (error) throw new Error(error.message);
+      if (!data || !data.length) break;
+      out.push.apply(out, data);
+      if (data.length < step) break;
+    }
+    return out;
+  }
+
+  /* ---------------- Excel uploaders (all 5 templates) ---------------- */
+
+  async function handlePeopleSheet(kind, rawRows, save) {
+    if (!Array.isArray(rawRows) || !rawRows.length) throw new Error('No rows found in the uploaded sheet.');
+    const [blocksData, ivData, existingSchools] = await Promise.all([
+      fetchAllRows('blocks', 'name'),
+      fetchAllRows('interventions', 'name'),
+      fetchAllRows('schools', 'udise_code,school_name,block,school_type,cluster,reports_to,head_name,designation,whatsapp_number,email,school_email,pm_shri,cbse,kgbv_hostel,warden_name,warden_whatsapp,warden_email')
+    ]);
+    const blocks = blocksData.map(function(b) { return b.name; });
+    const ivNames = ivData.map(function(i) { return i.name; });
+    const schoolByUdise = {};
+    existingSchools.forEach(function(s) {
+      const k = cleanUdise(s.udise_code);
+      if (k) schoolByUdise[k] = s;
+    });
+
+    const errors = [];
+    const notes = [];
+    let wrong = 0;
+    const MAX_ERRS = 50;
+
+    /* ---- 1. Schools from UDISE+ report ---- */
+    if (kind === 'udise') {
+      const skippedMgmt = {};
+      const prepared = [];
+      const previewSchools = [];
+      const seenUdise = {};
+      let added = 0, changed = 0, same = 0, skippedNonGovt = 0, skippedDup = 0;
+
+      for (let i = 0; i < rawRows.length; i++) {
+        const r = rawRows[i] || {};
+        const rowNo = Number(r.sheetRow) || (i + 2);
+        const mgmt = String(r.management || '').trim();
+        if (!isDeptGovtSchool(mgmt)) {
+          skippedNonGovt++;
+          const label = mgmt || 'blank';
+          skippedMgmt[label] = (skippedMgmt[label] || 0) + 1;
+          continue;
+        }
+        const udise = cleanUdise(r.udise);
+        if (udise.length !== 11) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'UDISE code must be 11 digits (got "' + (r.udise || '') + '").'); continue; }
+        if (seenUdise[udise]) { skippedDup++; continue; }
+        seenUdise[udise] = true;
+
+        const name = String(r.school || '').trim();
+        if (!name) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'School name is blank.'); continue; }
+        const block = matchBlock(r.block, blocks);
+        if (!block) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Unknown block "' + (r.block || '') + '".'); continue; }
+        const type = inferSchoolType(name);
+        if (!type) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Could not tell school type (GSSS/GHS/GMS/CGPS/GPS) from "' + name + '".'); continue; }
+
+        const cluster = stripCode(r.cluster || '');
+        const head = String(r.head || '').trim();
+        const headType = String(r.headType || '').trim();
+        const mobile = cleanMobile(r.mobile || '');
+        const headEmail = isValidEmail(r.headEmail) ? String(r.headEmail).trim().toLowerCase() : '';
+        const schoolEmail = isValidEmail(r.schoolEmail) ? String(r.schoolEmail).trim().toLowerCase() : '';
+        const pmshri = normYesNo(r.pmshri) || 'No';
+        const cbse = /\bcbse\b/i.test(String(r.board || '')) ? 'Yes' : 'No';
+
+        const ex = schoolByUdise[udise];
+        let state = 'new';
+        if (!ex) {
+          added++;
+        } else if (
+          String(ex.school_name || '') === name &&
+          String(ex.block || '') === block &&
+          String(ex.school_type || '') === type &&
+          String(ex.cluster || '') === (cluster || String(ex.cluster || '')) &&
+          String(ex.head_name || '') === (head || String(ex.head_name || '')) &&
+          String(ex.designation || '') === (headType || String(ex.designation || '')) &&
+          String(ex.whatsapp_number || '') === (mobile || String(ex.whatsapp_number || '')) &&
+          String(ex.email || '') === (headEmail || String(ex.email || '')) &&
+          String(ex.school_email || '') === (schoolEmail || String(ex.school_email || '')) &&
+          String(ex.pm_shri || 'No') === pmshri &&
+          String(ex.cbse || 'No') === cbse
+        ) {
+          state = 'same';
+          same++;
+        } else {
+          state = 'updated';
+          changed++;
+        }
+
+        const item = {
+          udise: udise,
+          school_name: name,
+          school_type: type,
+          block: block,
+          cluster: cluster,
+          head_name: head,
+          designation: headType || DEFAULT_DESIG[type] || '',
+          whatsapp_number: mobile,
+          email: headEmail,
+          school_email: schoolEmail,
+          pm_shri: pmshri,
+          cbse: cbse
+        };
+        if (state !== 'same') prepared.push(item);
+        previewSchools.push([name, type, block, cluster || '', head || '', state]);
+      }
+
+      if (skippedNonGovt) {
+        const parts = Object.keys(skippedMgmt).slice(0, 8).map(function(k) { return k + ' (' + skippedMgmt[k] + ')'; });
+        notes.push('Skipped ' + skippedNonGovt + ' non-Education/Tribal govt row(s): ' + parts.join(', ') + '.');
+      }
+      if (skippedDup) notes.push('Skipped ' + skippedDup + ' duplicate UDISE row(s) inside the file.');
+      notes.push('Cluster "Reports To" links and head login emails are added later via Template 3 (Schools and their heads) or the Staff tab.');
+
+      if (save) {
+        const res = await runInBatches(prepared, 200, function(batch) {
+          return rpcCall('admin_apply_schools_batch', { p_rows: batch, p_sync_heads: false });
+        });
+        return {
+          added: res.added, changed: res.changed, same: same + res.same, wrong: wrong,
+          errors: errors, notes: notes, schools: [],
+          message: 'Saved ' + res.added + ' new and ' + res.changed + ' updated school(s)' +
+            (same + res.same ? ' (' + (same + res.same) + ' unchanged)' : '') +
+            (wrong ? ', ' + wrong + ' row(s) skipped due to errors.' : '.')
+        };
+      }
+      return {
+        added: added, changed: changed, same: same, wrong: wrong,
+        errors: errors, notes: notes, schools: previewSchools,
+        message: added + ' new, ' + changed + ' updated, ' + same + ' unchanged' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
+      };
+    }
+
+    /* ---- 2. Teachers from UDISE+ report ---- */
+    if (kind === 'teachers') {
+      const existingTeachers = await fetchAllRows('teachers_to_add', 'udise_code,name,designation,mobile,email,national_code');
+      const byCode = {}, byUdiseName = {};
+      existingTeachers.forEach(function(t) {
+        const c = String(t.national_code || '').trim();
+        if (c) byCode[c] = t;
+        byUdiseName[cleanUdise(t.udise_code) + '|' + nameKey(t.name)] = t;
+      });
+
+      const prepared = [];
+      const previewTeachers = [];
+      const seen = {};
+      let added = 0, changed = 0, same = 0, skippedNonGovt = 0, noSchool = 0, skippedDup = 0;
+
+      for (let i = 0; i < rawRows.length; i++) {
+        const r = rawRows[i] || {};
+        const rowNo = Number(r.sheetRow) || (i + 2);
+        if (!isDeptGovtSchool(r.management)) { skippedNonGovt++; continue; }
+        const udise = cleanUdise(r.udise);
+        if (udise.length !== 11) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'UDISE code must be 11 digits.'); continue; }
+        const school = schoolByUdise[udise];
+        if (!school) { noSchool++; continue; }
+        const name = String(r.name || '').trim();
+        if (!name) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Teacher name is blank.'); continue; }
+
+        const code = String(r.code || '').trim();
+        const dedupeKey = code ? ('c:' + code) : ('u:' + udise + '|' + nameKey(name));
+        if (seen[dedupeKey]) { skippedDup++; continue; }
+        seen[dedupeKey] = true;
+
+        const staffType = String(r.type || '').trim();
+        const subject = String(r.subject || '').trim();
+        const desig = subject && !/^(na|n\/a|none|not applicable|all|0|-)$/i.test(subject)
+          ? (staffType ? staffType + ' (' + subject + ')' : subject)
+          : staffType;
+        const mobile = cleanMobile(r.mobile || '');
+        const email = isValidEmail(r.email) ? String(r.email).trim().toLowerCase() : '';
+
+        const ex = (code && byCode[code]) || byUdiseName[udise + '|' + nameKey(name)];
+        let state = 'new';
+        if (!ex) { added++; }
+        else if (
+          cleanUdise(ex.udise_code) === udise &&
+          String(ex.name || '') === name &&
+          String(ex.designation || '') === (desig || String(ex.designation || '')) &&
+          String(ex.mobile || '') === (mobile || String(ex.mobile || '')) &&
+          String(ex.email || '') === (email || String(ex.email || ''))
+        ) { state = 'same'; same++; }
+        else { state = 'updated'; changed++; }
+
+        if (state !== 'same') {
+          prepared.push({
+            udise: udise,
+            school_name: school.school_name || String(r.school || '').trim(),
+            block: school.block || matchBlock(r.block, blocks),
+            name: name,
+            designation: desig,
+            mobile: mobile,
+            email: email,
+            national_code: code
+          });
+        }
+        previewTeachers.push([name, desig, school.school_name || udise, school.block || '', state]);
+      }
+
+      if (skippedNonGovt) notes.push('Skipped ' + skippedNonGovt + ' non-Education/Tribal govt row(s).');
+      if (noSchool) notes.push('Skipped ' + noSchool + ' teacher(s) whose school UDISE code is not in the Schools list yet. Upload Schools first.');
+      if (skippedDup) notes.push('Skipped ' + skippedDup + ' duplicate teacher row(s) inside the file.');
+
+      if (save) {
+        const res = await runInBatches(prepared, 250, function(batch) {
+          return rpcCall('admin_apply_teachers_batch', { p_rows: batch });
+        });
+        return {
+          added: res.added, changed: res.changed, same: same + res.same, wrong: wrong,
+          errors: errors, notes: notes, teachers: [],
+          message: 'Saved ' + res.added + ' new and ' + res.changed + ' updated teacher(s) to "Teachers to add"' +
+            (same + res.same ? ' (' + (same + res.same) + ' unchanged)' : '') + '.'
+        };
+      }
+      return {
+        added: added, changed: changed, same: same, wrong: wrong,
+        errors: errors, notes: notes, teachers: previewTeachers,
+        message: added + ' new, ' + changed + ' updated, ' + same + ' unchanged' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
+      };
+    }
+
+    /* ---- 3. Schools and their heads ---- */
+    if (kind === 'schools') {
+      const sheetSchools = {};
+      rawRows.forEach(function(r) {
+        const u = cleanUdise(r && r.udise);
+        const b = matchBlock(r && r.block, blocks);
+        if (u.length === 11 && b) sheetSchools[u] = b;
+      });
+      const seenEmails = {};
+      const prepared = [];
+      const previewSchools = [];
+      let added = 0, changed = 0, same = 0;
+
+      for (let i = 0; i < rawRows.length; i++) {
+        const r = rawRows[i] || {};
+        const rowNo = Number(r.sheetRow) || (i + 2);
+        const type = String(r.type || '').trim().toUpperCase();
+        if (SCHOOL_TYPES.indexOf(type) === -1) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'School Type must be GSSS, GHS, GMS, CGPS or GPS.'); continue; }
+        const name = String(r.school || '').trim();
+        if (!name) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'School Name is blank.'); continue; }
+        const block = matchBlock(r.block, blocks);
+        if (!block) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Choose a valid block (got "' + (r.block || '') + '").'); continue; }
+        const udise = cleanUdise(r.udise);
+        if (udise.length !== 11) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'UDISE Code must be 11 digits.'); continue; }
+
+        const parentRaw = String(r.parent || '').trim();
+        const parent = parentRaw ? cleanUdise(parentRaw) : '';
+        if (parentRaw && parent.length !== 11) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Reports To (UDISE) must be 11 digits.'); continue; }
+        if (parent) {
+          const pBlock = sheetSchools[parent] || (schoolByUdise[parent] && schoolByUdise[parent].block) || '';
+          if (!pBlock) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Reports To UDISE ' + parent + ' is not in this sheet or on the website yet.'); continue; }
+          if (pBlock.toLowerCase() !== block.toLowerCase()) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Reports To UDISE ' + parent + ' belongs to ' + pBlock + ' block, not ' + block + '.'); continue; }
+        }
+
+        const emailRaw = String(r.email || '').trim().toLowerCase();
+        if (emailRaw && !isValidEmail(emailRaw)) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Head Email "' + emailRaw + '" is invalid.'); continue; }
+        if (emailRaw && seenEmails[emailRaw]) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Duplicate email ' + emailRaw + ' in this sheet.'); continue; }
+        if (emailRaw) seenEmails[emailRaw] = true;
+
+        const mobileRaw = String(r.mobile || '').trim();
+        const mobile = mobileRaw ? cleanMobile(mobileRaw) : '';
+        if (mobileRaw && !mobile) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Head WhatsApp number must be 10 digits.'); continue; }
+
+        const wardenEmailRaw = String(r.wardenEmail || '').trim().toLowerCase();
+        if (wardenEmailRaw && !isValidEmail(wardenEmailRaw)) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Warden Email "' + wardenEmailRaw + '" is invalid.'); continue; }
+        if (wardenEmailRaw && seenEmails[wardenEmailRaw]) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Duplicate email ' + wardenEmailRaw + ' in this sheet.'); continue; }
+        if (wardenEmailRaw) seenEmails[wardenEmailRaw] = true;
+
+        const wardenMobileRaw = String(r.wardenMobile || '').trim();
+        const wardenMobile = wardenMobileRaw ? cleanMobile(wardenMobileRaw) : '';
+        if (wardenMobileRaw && !wardenMobile) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Warden WhatsApp number must be 10 digits.'); continue; }
+
+        const ex = schoolByUdise[udise];
+        const state = ex ? 'updated' : 'new';
+        if (ex) changed++; else added++;
+
+        prepared.push({
+          udise: udise,
+          school_name: name,
+          school_type: type,
+          block: block,
+          reports_to: parent,
+          head_name: String(r.name || '').trim(),
+          designation: String(r.designation || '').trim() || DEFAULT_DESIG[type],
+          whatsapp_number: mobile,
+          email: emailRaw,
+          pm_shri: normYesNo(r.pmshri),
+          cbse: normYesNo(r.cbse),
+          kgbv_hostel: normYesNo(r.kgbv),
+          kgbv_name: String(r.kgbvName || '').trim(),
+          warden_name: String(r.warden || '').trim(),
+          warden_whatsapp: wardenMobile,
+          warden_email: wardenEmailRaw,
+          bpo: normYesNo(r.bpo)
+        });
+        previewSchools.push([name, type, block, parent, String(r.name || '').trim(), state]);
+      }
+
+      if (save) {
+        const res = await runInBatches(prepared, 150, function(batch) {
+          return rpcCall('admin_apply_schools_batch', { p_rows: batch, p_sync_heads: true });
+        });
+        return {
+          added: res.added, changed: res.changed, same: res.same, wrong: wrong,
+          errors: errors, notes: notes, schools: [],
+          message: 'Saved ' + res.added + ' new and ' + res.changed + ' updated school(s) and their head records' +
+            (res.same ? ' (' + res.same + ' unchanged)' : '') +
+            (wrong ? ', ' + wrong + ' skipped.' : '.')
+        };
+      }
+      return {
+        added: added, changed: changed, same: same, wrong: wrong,
+        errors: errors, notes: notes, schools: previewSchools,
+        message: added + ' new, ' + changed + ' to update/sync' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
+      };
+    }
+
+    /* ---- 4. BPOs and BEEOs ---- */
+    if (kind === 'offices') {
+      const existingStaff = await fetchAllRows('staff', 'email');
+      const staffEmails = new Set(existingStaff.map(function(s) { return String(s.email || '').toLowerCase().trim(); }));
+      const prepared = [];
+      let added = 0, changed = 0;
+
+      for (let i = 0; i < rawRows.length; i++) {
+        const r = rawRows[i] || {};
+        const rowNo = Number(r.sheetRow) || (i + 2);
+        const officeRaw = String(r.office || '').trim().toUpperCase();
+        const grp = officeRaw === 'BPO' || officeRaw === 'BPOS' ? 'BPOs' : officeRaw === 'BEEO' || officeRaw === 'BEEOS' ? 'BEEOs' : '';
+        if (!grp) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Office must be BPO or BEEO.'); continue; }
+        const block = matchBlock(r.block, blocks);
+        if (!block) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Unknown block "' + (r.block || '') + '".'); continue; }
+        const name = String(r.name || '').trim();
+        if (!name) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Name is blank.'); continue; }
+        const desig = String(r.designation || '').trim() || (grp === 'BPOs' ? 'BPO' : 'BEEO');
+        const mobile = cleanMobile(r.mobile);
+        if (!mobile) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'WhatsApp Number must be 10 digits.'); continue; }
+        const email = String(r.email || '').trim().toLowerCase();
+        if (!isValidEmail(email)) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Valid Email is required.'); continue; }
+
+        if (staffEmails.has(email)) changed++; else added++;
+        prepared.push({ email: email, name: name, designation: desig, mobile: mobile, group_name: grp, block: block, is_head: 'true' });
+      }
+
+      if (save) {
+        const res = await runInBatches(prepared, 150, function(batch) {
+          return rpcCall('admin_apply_staff_batch', { p_rows: batch });
+        });
+        return {
+          added: res.added, changed: res.changed, same: res.same, wrong: wrong,
+          errors: errors, notes: notes,
+          message: 'Saved ' + res.added + ' new and ' + res.changed + ' updated officer(s)' +
+            (res.same ? ' (' + res.same + ' unchanged)' : '') + (wrong ? ', ' + wrong + ' skipped.' : '.')
+        };
+      }
+      return {
+        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes,
+        message: added + ' new, ' + changed + ' to update' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
+      };
+    }
+
+    /* ---- 5. Staff and their interventions ---- */
+    if (kind === 'staff') {
+      const existingStaff = await fetchAllRows('staff', 'email');
+      const staffEmails = new Set(existingStaff.map(function(s) { return String(s.email || '').toLowerCase().trim(); }));
+      const prepared = [];
+      let added = 0, changed = 0;
+
+      for (let i = 0; i < rawRows.length; i++) {
+        const r = rawRows[i] || {};
+        const rowNo = Number(r.sheetRow) || (i + 2);
+        const name = String(r.name || '').trim();
+        const desig = String(r.designation || '').trim();
+        const mobile = cleanMobile(r.mobile);
+        const email = String(r.email || '').trim().toLowerCase();
+        if (!name || !desig) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Name and Designation are required.'); continue; }
+        if (!mobile) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'WhatsApp Number must be 10 digits.'); continue; }
+        if (!isValidEmail(email)) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Valid Email is required.'); continue; }
+
+        const officeRaw = String(r.office || '').trim().toLowerCase();
+        let grp = '', block = '', udise = '', school = '';
+        if (officeRaw === 'diet') {
+          grp = 'DIET';
+        } else if (officeRaw === 'school') {
+          udise = cleanUdise(r.udise);
+          const sc = schoolByUdise[udise];
+          if (!sc) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'School UDISE "' + (r.udise || '') + '" not found. Upload schools first.'); continue; }
+          grp = sc.school_type || 'GPS';
+          block = sc.block || '';
+          school = sc.school_name || '';
+        } else if (/^bpo/.test(officeRaw)) {
+          grp = 'BPOs';
+          block = matchBlock(r.block, blocks);
+          if (!block) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Choose a valid block for BPO office.'); continue; }
+        } else if (/^beeo/.test(officeRaw)) {
+          grp = 'BEEOs';
+          block = matchBlock(r.block, blocks);
+          if (!block) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Choose a valid block for BEEO office.'); continue; }
+        } else {
+          wrong++; pushError(errors, MAX_ERRS, rowNo, 'Office must be DIET, School, BPO office or BEEO office.');
+          continue;
+        }
+
+        const ivMatch = matchInterventions(r.interventions, ivNames);
+        if (ivMatch.unknown.length) {
+          notes.push('Row ' + rowNo + ': ignored unknown intervention(s): ' + ivMatch.unknown.join(', '));
+        }
+
+        if (staffEmails.has(email)) changed++; else added++;
+        prepared.push({
+          email: email, name: name, designation: desig, mobile: mobile,
+          group_name: grp, block: block, udise: udise, school: school,
+          interventions: ivMatch.matched.join('; '), is_head: 'false'
+        });
+      }
+
+      if (save) {
+        const res = await runInBatches(prepared, 150, function(batch) {
+          return rpcCall('admin_apply_staff_batch', { p_rows: batch });
+        });
+        return {
+          added: res.added, changed: res.changed, same: res.same, wrong: wrong,
+          errors: errors, notes: notes.slice(0, 30),
+          message: 'Saved ' + res.added + ' new and ' + res.changed + ' updated staff member(s)' +
+            (res.same ? ' (' + res.same + ' unchanged)' : '') + (wrong ? ', ' + wrong + ' skipped.' : '.')
+        };
+      }
+      return {
+        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes.slice(0, 30),
+        message: added + ' new, ' + changed + ' to update' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
+      };
+    }
+
+    throw new Error('Unknown Excel upload kind: ' + kind);
+  }
+
+  /* ---------------- Server call handler map ---------------- */
+
   const HANDLERS = {
+    getAdminData: function() { return rpcCall('admin_get_data'); },
+    getMembersPageData: function() { return rpcCall('get_members_page_data'); },
+    getMyLetters: function() { return rpcCall('get_my_letters_summary'); },
+    changeStamp: function() { return rpcCall('get_change_stamp'); },
+
+    addPerson: function(email, group, name, block, meta) {
+      return rpcCall('admin_add_person', { p_email: email || '', p_group: group || '', p_name: name || '', p_block: block || '', p_meta: meta || {} });
+    },
+    setStaffName: function(email, name, meta, block) {
+      return rpcCall('admin_update_person', { p_email: email || '', p_name: name || '', p_meta: meta || {}, p_block: block === undefined ? null : block });
+    },
+    changePersonEmail: function(fromEmail, toEmail) {
+      return rpcCall('admin_change_person_email', { p_from: fromEmail || '', p_to: toEmail || '' });
+    },
+    setMemberGroup: function(email, group) {
+      return rpcCall('admin_set_member_group', { p_email: email || '', p_group: group || '' });
+    },
+    setMemberBlock: function(email, block) {
+      return rpcCall('admin_set_member_block', { p_email: email || '', p_block: block || '' });
+    },
+    setOfficeHead: function(email, on) {
+      return rpcCall('admin_set_office_head', { p_email: email || '', p_on: !!on });
+    },
+    setBlockCharge: function(email, on) {
+      return rpcCall('admin_set_block_charge', { p_email: email || '', p_on: !!on });
+    },
+    removePerson: function(email) {
+      return rpcCall('admin_remove_person', { p_email: email || '', p_mode: 'all' });
+    },
+    removeAuthorisedStaff: function(email) {
+      return rpcCall('admin_remove_person', { p_email: email || '', p_mode: 'role' });
+    },
+    removeMember: function(email) {
+      return rpcCall('admin_remove_person', { p_email: email || '', p_mode: 'group' });
+    },
+    checkAccess: function(email) {
+      return rpcCall('admin_check_access', { p_email: email || '' });
+    },
+
+    addCategory: function(name) {
+      return rpcCall('admin_add_category', { p_name: name || '' });
+    },
+    renameCategory: function(oldName, newName) {
+      return rpcCall('admin_rename_category', { p_old: oldName || '', p_new: newName || '' });
+    },
+    approveCategoryRequest: function(id, name) {
+      return rpcCall('admin_approve_category_request', { p_id: String(id || ''), p_name: name || '' });
+    },
+    declineCategoryRequest: function(id) {
+      return rpcCall('admin_decline_category_request', { p_id: String(id || '') });
+    },
+    saveIntervention: function(name, coord, desig, phone, email, mode) {
+      return rpcCall('admin_save_intervention', {
+        p_name: name || '', p_coord: coord || '', p_desig: desig || '',
+        p_phone: phone || '', p_email: email || '', p_mode: mode || 'edit'
+      });
+    },
+    renameIntervention: function(oldName, newName) {
+      return rpcCall('admin_rename_intervention', { p_old: oldName || '', p_new: newName || '' });
+    },
+    removeIntervention: function(name) {
+      return rpcCall('admin_remove_intervention', { p_name: name || '' });
+    },
+    removeStaffOnlyCoordinator: function() {
+      return Promise.reject(new Error('All coordinators are managed inside the Staff tab in this Supabase portal.'));
+    },
+
+    uploadPeopleSheet: function(kind, rows, save) {
+      return handlePeopleSheet(kind, rows, !!save);
+    },
+    uploadSchoolsTab: function() {
+      return Promise.reject(new Error('Google Sheet tab import is retired after migrating to Supabase. Use "Upload filled sheet…" (.xlsx or .csv) instead.'));
+    },
+
+    getDirectoryData: function() { return rpcCall('get_directory_data'); },
+    saveDirectoryEntry: function(entry) { return rpcCall('save_directory_entry', { p_entry: entry || {} }); },
+    deleteDirectoryEntry: function(id) { return rpcCall('delete_directory_entry', { p_id: String(id || '') }); },
+    importDirectoryEntries: function(rows) { return rpcCall('import_directory_entries', { p_rows: Array.isArray(rows) ? rows : [] }); },
+
+    getSchoolGroups: function() { return rpcCall('get_school_groups_data'); },
+    saveSchoolGroup: function(payload) {
+      const p = payload || {};
+      return rpcCall('save_school_group', {
+        p_id: p.id ? String(p.id) : null,
+        p_name: String(p.name || ''),
+        p_schools: Array.isArray(p.schools) ? p.schools : []
+      });
+    },
+    deleteSchoolGroup: function(id) { return rpcCall('delete_school_group', { p_id: String(id || '') }); },
+
     async addSchoolStaff(entries) {
       if (!Array.isArray(entries) || !entries.length) throw new Error('There is nobody to add.');
       if (entries.length > 5) throw new Error('At most 5 people in one call.');
@@ -124,20 +776,14 @@
           : 'Nobody was added.'
       };
     },
-
-    async setSchoolInterventions(email, interventions) {
-      const { data, error } = await sb.rpc('set_school_interventions', {
+    setSchoolInterventions: function(email, interventions) {
+      return rpcCall('set_school_interventions', {
         p_email: email || '',
         p_interventions: Array.isArray(interventions) ? interventions : []
       });
-      if (error) throw new Error(error.message);
-      return data;
     },
-
-    async removeSchoolStaff(email) {
-      const { data, error } = await sb.rpc('remove_school_staff', { p_email: email || '' });
-      if (error) throw new Error(error.message);
-      return data;
+    removeSchoolStaff: function(email) {
+      return rpcCall('remove_school_staff', { p_email: email || '' });
     },
 
     async setDiaryNumber(docId, diaryNo, office) {
@@ -151,23 +797,9 @@
         .eq('office', targetOffice)
         .select('id');
       if (error) throw new Error(error.message);
-      if (!data || !data.length) {
-        throw new Error('This letter is not in the diary yet, or you do not keep this office register.');
-      }
+      if (!data || !data.length) throw new Error('This letter is not in the diary yet, or you do not keep this office register.');
       return { message: 'Diary No. ' + no + ' saved.' };
     },
-
-    async declineCategoryRequest(requestId) {
-      const { data, error } = await sb.from('category_requests')
-        .update({ status: 'Declined', handled_by: currentProfile.email, handled_at: new Date().toISOString() })
-        .eq('id', String(requestId || ''))
-        .eq('status', 'Pending')
-        .select('category_asked_for')
-        .single();
-      if (error) throw new Error(error.message);
-      return { message: 'Request for "' + data.category_asked_for + '" declined. The document stays under Miscellaneous.' };
-    },
-
     async openDocument(fileId, original) {
       const { data, error } = await sb.functions.invoke('get-view-url', {
         body: { fileId: String(fileId || ''), original: !!original }
@@ -175,7 +807,6 @@
       if (error || !data || !data.viewUrl) {
         throw new Error((error && error.message) || (data && data.error) || 'You cannot open this document.');
       }
-      // Fetches R2 signed URL bytes as base64 for ViewerUi.html compatibility (requires R2 GET CORS).
       const res = await fetch(data.viewUrl);
       if (!res.ok) throw new Error('Could not download the file (' + res.status + ').');
       const buf = await res.arrayBuffer();
@@ -197,7 +828,7 @@
       if (!handler) {
         window.EDAK_MISSING_HANDLERS.add(fn);
         console.warn('[eDak migration] Unmapped server call:', fn, args);
-        throw new Error('This action (' + fn + ') has not been migrated to Supabase yet.');
+        throw new Error('This action (' + fn + ') is scheduled for the next migration step (documents / R2 / letters).');
       }
       return await handler.apply(null, args);
     } finally {
@@ -252,7 +883,6 @@
     });
   }
 
-  // Preserved newestPage() auto-reload from original staff-api.js.
   (function newestPage() {
     const mine = (document.querySelector('meta[name="page-version"]') || {}).content;
     if (!mine) return;
