@@ -382,6 +382,7 @@
         }
 
         const item = {
+          row: rowNo,
           udise: udise,
           school_name: name,
           school_type: type,
@@ -420,7 +421,7 @@
       }
       return {
         added: added, changed: changed, same: same, wrong: wrong,
-        errors: errors, notes: notes, schools: previewSchools,
+        errors: errors, notes: notes, schools: previewSchools, items: prepared,
         message: added + ' new, ' + changed + ' updated, ' + same + ' unchanged' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
@@ -570,6 +571,7 @@
         if (ex) changed++; else added++;
 
         prepared.push({
+          row: rowNo,
           udise: udise,
           school_name: name,
           school_type: type,
@@ -605,7 +607,7 @@
       }
       return {
         added: added, changed: changed, same: same, wrong: wrong,
-        errors: errors, notes: notes, schools: previewSchools,
+        errors: errors, notes: notes, schools: previewSchools, items: prepared,
         message: added + ' new, ' + changed + ' to update/sync' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
@@ -634,7 +636,7 @@
         if (!isValidEmail(email)) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Valid Email is required.'); continue; }
 
         if (staffEmails.has(email)) changed++; else added++;
-        prepared.push({ email: email, name: name, designation: desig, mobile: mobile, group_name: grp, block: block, is_head: 'true' });
+        prepared.push({ row: rowNo, email: email, name: name, designation: desig, mobile: mobile, group_name: grp, block: block, is_head: 'true' });
       }
 
       if (save) {
@@ -649,7 +651,7 @@
         };
       }
       return {
-        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes,
+        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes, items: prepared,
         message: added + ' new, ' + changed + ' to update' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
@@ -703,7 +705,7 @@
 
         if (staffEmails.has(email)) changed++; else added++;
         prepared.push({
-          email: email, name: name, designation: desig, mobile: mobile,
+          row: rowNo, email: email, name: name, designation: desig, mobile: mobile,
           group_name: grp, block: block, udise: udise, school: school,
           interventions: ivMatch.matched.join('; '), is_head: 'false'
         });
@@ -721,12 +723,259 @@
         };
       }
       return {
-        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes.slice(0, 30),
+        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes.slice(0, 30), items: prepared,
         message: added + ' new, ' + changed + ' to update' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
 
     throw new Error('Unknown Excel upload kind: ' + kind);
+  }
+
+  /**
+   * A sheet from the pages Schools, Staff, and Blocks and offices: what would change, or saves it. An Administrator's goes to the
+   * database in parts; a DEO's row by row through the same functions as the forms, which check the block.
+   */
+  async function setupSheet(kind, rows, save) {
+    const data = await rpcCall('setup_get_data');
+    if (!data.admin && ['schools', 'offices', 'staff'].indexOf(kind) === -1) throw new Error('Only an Administrator can upload this sheet.');
+    if (kind === 'teachers' || (data.admin && save)) return handlePeopleSheet(kind, rows, save);
+    const plan = await handlePeopleSheet(kind, rows, false);
+    const key = function(v) { return String(v == null ? '' : v).trim(); }, yes = function(v) { return v ? 'Yes' : 'No'; };
+    const school = {}, byMail = {}, head = {};
+    data.schools.forEach(function(s) { school[s.udise] = s; });
+    data.staff.forEach(function(p) {
+      if (p.email) byMail[p.email] = p;
+      p.posts.forEach(function(o) { if (o.head && !head[o.office]) head[o.office] = p; });
+    });
+    const schoolName = function(u) { return school[u] ? school[u].name : u; };
+    const officeOf = function(x) { return x.group_name === 'DIET' ? 'DIET' : x.group_name === 'BPOs' ? 'BPO:' + x.block : x.group_name === 'BEEOs' ? 'BEEO:' + x.block : 'SCHOOL:' + x.udise; };
+    const officeName = function(o) { return /^SCHOOL:/.test(o) ? schoolName(o.slice(7)) : o === 'DIET' ? 'DIET Chamba' : o ? o.replace(':', ' office, ') : ''; };
+    const postOf = function(p) { return (p && p.posts[0]) || { office: '', designation: '' }; };
+    // [what, now, new]; an empty box in the sheet changes nothing.
+    const differ = function(list) { return list.filter(function(c) { return key(c[2]) !== '' && key(c[1]) !== key(c[2]); }).map(function(c) { return c.slice(0, 3).map(key); }); };
+    const schools = kind === 'schools' || kind === 'udise';
+    const out = { added: 0, changed: 0, same: 0, wrong: plan.wrong, errors: plan.errors, notes: plan.notes, list: [] }, todo = [];
+
+    plan.items.forEach(function(x) {
+      const was = schools ? school[x.udise] : byMail[x.email], name = schools ? x.school_name : x.name;
+      if (!data.admin && x.block !== data.block) {
+        out.wrong++;
+        pushError(out.errors, 50, x.row, name + ' is ' + (x.block ? 'in ' + x.block + ' block' : 'not in your block') + '. You enter data for ' + data.block + ' block only.');
+        return;
+      }
+      let what = [];
+      if (was && schools) {
+        const h = head['SCHOOL:' + x.udise], hostel = head['SCHOOL:9' + x.udise.slice(1)];
+        what = differ([['School', was.name, x.school_name], ['School type', was.type, x.school_type], ['Block', was.block, x.block], ['Cluster school', schoolName(was.cluster), x.reports_to && schoolName(x.reports_to)],
+          ['PM SHRI', yes(was.pmshri), x.pm_shri], ['CBSE', yes(was.cbse), x.cbse], ['KGBV hostel', yes(was.kgbv), x.kgbv_hostel], ['KGBV name', was.kgbvName, x.kgbv_name], ['Email of the school', was.email, x.school_email],
+          ['Head', h && h.name, x.head_name], ['Designation of the head', postOf(h).designation, x.head_name && x.designation], ['WhatsApp number of the head', h && h.mobile, x.whatsapp_number], ['Email of the head', h && h.email, x.email],
+          ['Warden', hostel && hostel.name, x.warden_name], ['Email of the Warden', hostel && hostel.email, x.warden_email]]);
+      } else if (was) {
+        const mine = was.interventions.map(function(v) { return v[0]; }).sort().join(', ');
+        what = differ([['Name', was.name, x.name], ['Designation', postOf(was).designation, x.designation], ['WhatsApp number', was.mobile, x.mobile], ['Works at', officeName(postOf(was).office), officeName(officeOf(x))],
+          ['Interventions', mine, x.interventions && x.interventions.split('; ').sort().join(', ')]]);
+      }
+      if (was && !what.length) { out.same++; return; }
+      if (was) out.changed++; else out.added++;
+      if (out.list.length < 300) out.list.push([x.row, name, was ? 'changed' : 'new', what]);
+      todo.push(x);
+    });
+    // The rows that are the same already were left out of a UDISE report before.
+    if (kind === 'udise') out.same += plan.same;
+    out.message = out.added + ' new, ' + out.changed + ' to change, ' + out.same + ' already the same' + (out.wrong ? ', ' + out.wrong + ' with a mistake' : '') + '.';
+    if (!save) return out;
+
+    const person = async function(office, x) {
+      const old = x.old, there = postOf(old).office;
+      if (old && there !== office) await rpcCall('setup_transfer', { p: { id: old.id, office: office, designation: x.designation } });
+      await rpcCall('setup_save_staff', { p: { id: old ? old.id : '', name: x.name, mobile: x.mobile || (old ? old.mobile : ''), email: x.email || (old ? old.email : ''), office: office, designation: x.designation,
+        interventions: x.interventions ? x.interventions.split('; ') : undefined } });
+    };
+    let added = 0, changed = 0;
+    for (const x of todo) {
+      try {
+        if (schools) {
+          const s = school[x.udise] || {}, pick = function(v, now) { return v ? v === 'Yes' : !!now; };
+          await rpcCall('setup_save_school', { p: { was: s.udise || '', name: x.school_name, udise: x.udise, type: x.school_type, block: x.block, cluster: x.reports_to || s.cluster || '', email: s.email || '',
+            pmshri: pick(x.pm_shri, s.pmshri), cbse: pick(x.cbse, s.cbse), kgbv: pick(x.kgbv_hostel, s.kgbv), kgbvName: x.kgbv_name || s.kgbvName || '' } });
+          const office = 'SCHOOL:' + x.udise, hostel = 'SCHOOL:9' + x.udise.slice(1);
+          const same = function(p, n) { return p && nameKey(p.name) === nameKey(n) ? p : null; };
+          if (x.head_name) await person(office, { old: same(head[office], x.head_name) || (x.email && byMail[x.email]), name: x.head_name, mobile: x.whatsapp_number, email: x.email, designation: x.designation });
+          if (x.warden_name) await person(hostel, { old: same(head[hostel], x.warden_name) || (x.warden_email && byMail[x.warden_email]), name: x.warden_name, mobile: x.warden_whatsapp, email: x.warden_email, designation: 'Warden' });
+          if (x.bpo === 'Yes') await rpcCall('setup_save_block', { p_block: x.block, p_udise: x.udise, p_bpo: true });
+        } else await person(officeOf(x), Object.assign({ old: byMail[x.email] }, x));
+        if (schools ? school[x.udise] : byMail[x.email]) changed++; else added++;
+      } catch (e) {
+        out.wrong++;
+        pushError(out.errors, 50, x.row, String((e && e.message) || e));
+      }
+    }
+    return { added: added, changed: changed, same: out.same, wrong: out.wrong, errors: out.errors, notes: out.notes,
+      message: added + ' added, ' + changed + ' changed, ' + out.same + ' already the same' + (out.wrong ? ', ' + out.wrong + ' left out' : '') + '.' };
+  }
+
+  /* ---------------- Edit website: the text is made clean here, as in SiteEditor.gs of the website ---------------- */
+
+  /** Returns a clean copy with only the known fields, or throws a plain message. */
+  function cleanSite_(input) {
+    if (!input || typeof input !== 'object' || !Array.isArray(input.menus)) throw new Error('The website could not be read. Please reload the page and try again.');
+    const line = function(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, max).replace(/\s+/g, ' ').trim(); };
+    const address = /^[a-z0-9][a-z0-9-]{0,59}$/;
+    const hero = input.hero || {};
+    const out = { hero: { title: line(hero.title, 80), text: line(hero.text, 300) }, menus: [] };
+    if (!out.hero.title) throw new Error('Please write the heading at the top of the home page.');
+
+    if (!input.menus.length || input.menus.length > 8) {
+      throw new Error('The menu can have 1 to ' + 8 + ' names.');
+    }
+    const menuIds = {}, pageIds = {};
+    let pages = 0;
+    input.menus.forEach(function(m) {
+      const menu = { id: String((m && m.id) || ''), name: line(m && m.name, 30), short: line(m && m.short, 12), links: !!(m && m.links === true), pages: [] };
+      if (!address.test(menu.id) || menuIds['_' + menu.id]) throw new Error('The menu could not be read. Please reload the page and try again.');
+      menuIds['_' + menu.id] = true;
+      if (!menu.name) throw new Error('One of the menu names is empty. Please write a name or remove that menu.');
+      (Array.isArray(m.pages) ? m.pages : []).forEach(function(p) {
+        const page = { id: String((p && p.id) || ''), title: line(p && p.title, 120), html: cleanSiteHtml_(p && p.html) };
+        if (!address.test(page.id) || pageIds['_' + page.id]) throw new Error('Two pages have the same address. Please reload the page and try again.');
+        pageIds['_' + page.id] = true;
+        if (!page.title) throw new Error('A page under "' + menu.name + '" has no title. Please write one.');
+        menu.pages.push(page);
+        pages++;
+      });
+      if (!menu.pages.length) throw new Error('"' + menu.name + '" has no page. Add a page to it, or remove that menu name.');
+      if (menu.pages.length > 1) menu.links = false;
+      out.menus.push(menu);
+    });
+    if (!pageIds._welcome) throw new Error('The home page is missing. Please reload the page and try again.');
+    if (pages > 80) throw new Error('The website can have at most ' + 80 + ' pages.');
+    if (JSON.stringify(out).length > 390000) throw new Error('The pages are too long to save together. Please shorten or remove some text.');
+    return out;
+  }
+
+  const SITE_TAGS = {
+    p: 1, h3: 1, h4: 1, ul: 1, ol: 1, li: 1, strong: 1, em: 1, u: 1, a: 1, blockquote: 1,
+    table: 1, thead: 1, tbody: 1, tr: 1, th: 1, td: 1, br: 1, hr: 1, img: 1
+  };
+  const SITE_SAME_TAGS = { b: 'strong', i: 'em', div: 'p', h1: 'h3', h2: 'h3', h5: 'h4', h6: 'h4' };
+
+  /**
+   * Builds the text again from the allowed tags, writing every tag and attribute itself. Anything else
+   * loses its tag (scripts and styles lose their content too), and what is left open is closed.
+   */
+  function cleanSiteHtml_(html) {
+    const out = [], open = [];
+    let skip = '';   // inside <script>, <style>...: nothing is kept until it ends
+    const tokens = String(html == null ? '' : html).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+      .match(/<!--[\s\S]*?-->|<\/?[a-zA-Z][a-zA-Z0-9]*(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+|</g) || [];
+    tokens.forEach(function(token) {
+      const tag = token.match(/^<(\/?)([a-zA-Z][a-zA-Z0-9]*)([\s\S]*)>$/);
+      if (!tag) {
+        if (!skip && token.slice(0, 4) !== '<!--') out.push(siteText_(token));
+        return;
+      }
+      const closing = !!tag[1];
+      let name = tag[2].toLowerCase();
+      if (skip) { if (closing && name === skip) skip = ''; return; }
+      if (/^(script|style|title|textarea|noscript|template|iframe|object|svg|math|select|xmp|noembed|noframes)$/.test(name)) {
+        if (!closing) skip = name;
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(SITE_SAME_TAGS, name)) name = SITE_SAME_TAGS[name];
+      if (!Object.prototype.hasOwnProperty.call(SITE_TAGS, name)) return;
+      if (closing) {
+        const at = open.lastIndexOf(name);
+        if (at === -1) return;
+        while (open.length > at) out.push('</' + open.pop() + '>');
+        return;
+      }
+      const attributes = siteAttributes_(name, tag[3]);
+      if (attributes === null) return;
+      out.push('<' + name + attributes + '>');
+      if (!/^(br|hr|img)$/.test(name)) open.push(name);
+    });
+    while (open.length) out.push('</' + open.pop() + '>');
+    return out.join('').trim();
+  }
+
+  /** The attributes to write for a tag, or null to leave the tag out (a photo or link we do not know). */
+  function siteAttributes_(name, text) {
+    const given = {};
+    const each = /([a-zA-Z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+    let m;
+    while ((m = each.exec(text))) {
+      const key = m[1].toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(given, key)) given[key] = siteDecode_(m[2] || m[3] || m[4] || '');
+    }
+    const number = function(key, max) {
+      const n = /^\d{1,4}$/.test(given[key] || '') ? Number(given[key]) : 0;
+      return n > 0 && n <= max ? ' ' + key + '="' + n + '"' : '';
+    };
+    if (name === 'a') {
+      const href = String(given.href || '').replace(/[\u0000-\u0020]/g, '');
+      if (/^#(about(\/[a-z0-9-]+)?|home|more)$/.test(href) || /^(mailto:|tel:)[^<>"]+$/i.test(href)) return ' href="' + siteQuote_(href) + '"';
+      if (/^https?:\/\/[^<>"]+$/i.test(href)) return ' href="' + siteQuote_(href) + '" target="_blank" rel="noopener noreferrer"';
+      return null;
+    }
+    if (name === 'img') {
+      let from = '';
+      if (/^[a-f0-9]{32}$/.test(given['data-photo'] || '')) from = ' data-photo="' + given['data-photo'] + '"';
+      else if (/^images\/[\w-]+\.(jpg|png|webp)$/.test(given.src || '')) from = ' src="' + given.src + '"';
+      else return null;
+      return (given['class'] === 'plain' ? ' class="plain"' : '') + from + number('width', 4000) + number('height', 4000) +
+        ' alt="' + siteQuote_(given.alt || '') + '"';
+    }
+    if (name === 'td' || name === 'th') return number('colspan', 20) + number('rowspan', 100);
+    return '';
+  }
+
+  function siteDecode_(text) {
+    const names = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+    return String(text).replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g, function(all, dec, hex, name) {
+      if (name) return names[name];
+      const code = dec ? Number(dec) : parseInt(hex, 16);
+      return code > 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : '';
+    });
+  }
+
+  function siteQuote_(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function siteText_(text) {
+    return String(text).replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]{1,30}|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  /* ---------------- Owner tools of eDak ---------------- */
+
+  const OWNER_TASKS = [
+    { fn: 'backupNow', label: 'Make a backup now', note: 'A copy of all records (staff, schools, letters, registers). It is kept in Cloudflare, and your browser downloads it too. This also runs by itself every night at 2:00 AM.', confirm: '' },
+    { fn: 'lastBackup', label: 'When was the last backup?', note: 'Shows the time and the size of the last copy.', confirm: '' },
+    { fn: 'missingFiles', label: 'Check for missing files', note: 'Looks whether the file of every document is in Cloudflare. It changes nothing.', confirm: '' }
+  ];
+  const ownerTools = function() {
+    return { tasks: OWNER_TASKS, links: [
+      { label: 'Supabase: database, sign-in and functions', url: 'https://supabase.com/dashboard/project/fwkukunbbymydgmdwebe' },
+      { label: 'Cloudflare: files and backups', url: 'https://dash.cloudflare.com/?to=/:account/r2' },
+      { label: 'GitHub: the pages of eDak', url: 'https://github.com/atulchamba/eDak' }
+    ] };
+  };
+  const size = function(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil((n || 0) / 1024) + ' KB'; };
+  async function ownerTask(fn) {
+    if (fn === 'backupNow') {
+      const r = await invokeFn('backup', {});
+      if (r.url) { const a = document.createElement('a'); a.href = r.url; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
+      return { ok: true, message: 'The backup is made and is being downloaded.', log: r.file + ', ' + size(r.bytes) + '\n' + Object.keys(r.rows || {}).map(function(t) { return t + ': ' + r.rows[t]; }).join('\n') };
+    }
+    if (fn === 'lastBackup') {
+      const r = await rpcCall('backup_last');
+      return { ok: !!r.at, message: r.at ? 'The last backup was made on ' + new Date(r.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) + ' (' + size(r.bytes) + ').' : 'No backup has been made yet. Press "Make a backup now".', log: r.file || '' };
+    }
+    if (fn === 'missingFiles') {
+      const r = await invokeFn('backup', { task: 'check' });
+      return { ok: !r.missing.length, message: r.missing.length ? r.missing.length + ' of ' + r.files + ' documents have no file in Cloudflare.' : 'All ' + r.files + ' documents have their file.', log: r.missing.join('\n') };
+    }
+    throw new Error('Unknown task.');
   }
 
   /* ---------------- Server call handler map ---------------- */
@@ -799,7 +1048,7 @@
     async getAdminPage() {
       const all = await rpcCall('admin_get_data');
       staffList = { stamp: all.stamp, signIns: all.signIns || [], at: Date.now() };
-      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: false });
+      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: true, ownerTools: currentProfile && currentProfile.is_admin ? ownerTools() : null });
     },
     async getAdminPeople() {
       if (!staffList || Date.now() - staffList.at > 10000) await HANDLERS.getAdminPage();
@@ -812,7 +1061,35 @@
         return HANDLERS[n]().then(function(x) { return { result: x }; }, function(e) { return { error: String((e && e.message) || e) }; });
       })) };
     },
-    getMembersPageData: function() { return rpcCall('get_members_page_data'); },
+    async getMembersPageData() {
+      const all = await rpcCall('get_members_page_data');
+      if (all.role || (all.groups || [])[0] !== 'DEOs') return all;
+      return Object.assign(all, { setup: true, canEditDirectory: false });   // the DEO of a block has the new pages instead
+    },
+
+    runOwnerTask: function(fn) { return ownerTask(fn); },
+
+    // Edit website
+    getSiteForEdit: function() { return rpcCall('site_get'); },
+    getSiteVersion: function(n) { return rpcCall('site_get', { p_n: Number(n) }); },
+    saveSite: function(p) { return rpcCall('site_save', { p_base: Number(p && p.base) || 0, p_site: cleanSite_(p && p.site) }); },
+    saveSitePhoto: function(data) { return rpcCall('site_photo_save', { p_data: String(data || '') }); },
+    async getSitePhoto(id) {
+      const { data, error } = await sb.from('site_photos').select('data_base64').eq('id', String(id || '')).maybeSingle();
+      if (error || !data) throw new Error('Unknown photo.');
+      return { data: data.data_base64 };
+    },
+
+    // Schools, Staff, Blocks and offices, Interventions
+    getSetupData: function() { return rpcCall('setup_get_data'); },
+    saveStaffRecord: function(x) { return rpcCall('setup_save_staff', { p: x || {} }); },
+    transferStaff: function(x) { return rpcCall('setup_transfer', { p: x || {} }); },
+    setSecondCharge: function(id, on) { return rpcCall('setup_charge', { p_id: String(id || ''), p_on: !!on }); },
+    removeStaffRecord: function(id) { return rpcCall('setup_remove_staff', { p_id: String(id || '') }); },
+    saveSchoolRecord: function(x) { return rpcCall('setup_save_school', { p: x || {} }); },
+    removeSchoolRecord: function(udise) { return rpcCall('setup_remove_school', { p_udise: String(udise || '') }); },
+    saveBlockRecord: function(block, udise, bpo) { return rpcCall('setup_save_block', { p_block: block || '', p_udise: udise || '', p_bpo: !!bpo }); },
+    uploadSetupSheet: function(kind, rows, save) { return setupSheet(kind, rows, save); },
     async getMyLetters() {
       const all = await rpcCall('get_my_letters_summary');
       letterSenders = (all.aiSenders || []).concat(all.aiMe || []);

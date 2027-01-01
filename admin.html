@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com; frame-src 'self' https://*.r2.cloudflarestorage.com blob:; form-action 'self'; base-uri 'none'; object-src 'none'">
   <meta name="robots" content="noindex">
-  <meta name="page-version" content="a1aa712f1dd1">
+  <meta name="page-version" content="f65d22d9b9a4">
   <meta name="theme-color" content="#173b5f">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
@@ -13,7 +13,7 @@
   <script>window.STAFF_PAGE = "admin";</script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="staff-api.js?v=12"></script>
+  <script src="staff-api.js?v=13"></script>
   <base target="_top">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
@@ -6912,7 +6912,7 @@ window.Setup = (function() {
         return `<td><div class="su-nm">${esc(p.name || p.email)}</div><div class="su-sub">${esc(m.designation || 'No designation')}</div></td>
           <td data-l="Works at"><span>${esc(officeName(m.office))}</span>${blockOf(m.office) && schoolOf(m.office) ? `<div class="su-sub">Block ${esc(blockOf(m.office))}</div>` : ''}${s ? `<div class="su-sub">${tag('Second charge', 'y')}BPO, Block ${esc(blockOf(s.office))}</div>` : ''}</td>
           <td data-l="WhatsApp"><span>${phone(p.mobile) || 'Not entered'}</span><div class="su-sub">${esc(p.email) || NOMAIL}</div></td>
-          <td>${p.email && (p.role || m.office) ? tag('Can sign in', 'ok') : tag('Cannot sign in', 'n')}${p.role ? tag(p.role) : ''}${p.drive ? tag('Drive: not shared', 'y') : ''}</td>
+          <td>${p.signs && (p.role || m.office) ? tag('Can sign in', 'ok') : tag('Cannot sign in', 'n')}${p.role ? tag(p.role) : ''}${p.drive ? tag('Drive: not shared', 'y') : ''}</td>
           <td class="do">${btn('Open', 'open', 'secondary small', '', `data-id="${p.id}" aria-label="Open ${esc(p.name || p.email)}"`)}</td>`;
       }
     },
@@ -7144,7 +7144,7 @@ window.Setup = (function() {
     schools: ['Schools and their heads', 'One row for each school, with its head. A school that is in the list already is changed, never added twice.'],
     udise: ['UDISE+ school report', 'The report as it is, with all its columns. The emails in it are only to write to, not to sign in.'],
     staff: ['Staff and their interventions', 'Teachers of a school, staff of a BPO or BEEO office, and DIET staff. Upload the schools first.'],
-    teachers: ['UDISE+ teachers’ report', 'The teachers wait in the tab “Teachers to add” of the Google Sheet until they have a number and an email.'],
+    teachers: ['UDISE+ teachers’ report', 'The teachers wait until their head adds them to the staff of the school, with a number and an email.'],
     offices: ['BPOs and BEEOs', 'One row for each officer. A Principal who is also the BPO can be marked in the sheet for schools instead.']
   };
   const kinds = () => excelKinds(() => blockNames(), () => data.interventions);
@@ -7342,11 +7342,11 @@ window.Setup = (function() {
 
     <section id="ownertools" class="panel" hidden>
       <h2>Owner tools</h2>
-      <p class="note">Only you see this tab, because your account owns the website's files. Links open in a new tab.</p>
+      <p class="note">Only Administrators see this tab. Links open in a new tab.</p>
       <h3 class="subhead">Open</h3>
       <div class="toollinks" id="ownerLinks"></div>
       <h3 class="subhead">Run a task</h3>
-      <p class="note">These are the jobs that used to need the Apps Script editor. Each one is safe to run again.</p>
+      <p class="note">Each one is safe to run again.</p>
       <div class="tasklist" id="ownerTasks"></div>
       <pre class="tasklog" id="ownerLog" hidden></pre>
     </section>
