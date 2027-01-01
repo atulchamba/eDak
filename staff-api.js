@@ -951,6 +951,8 @@
   const OWNER_TASKS = [
     { fn: 'backupNow', label: 'Make a backup now', note: 'A copy of all records (staff, schools, letters, registers). It is kept in Cloudflare, and your browser downloads it too. This also runs by itself every night at 2:00 AM.', confirm: '' },
     { fn: 'lastBackup', label: 'When was the last backup?', note: 'Shows the time and the size of the last copy.', confirm: '' },
+    { fn: 'mailTest', label: 'Send me a test email', note: 'Sends one email to you from the office address, so that you can see that the emails work.', confirm: '' },
+    { fn: 'mailStatus', label: 'Are the emails going out?', note: 'Shows how many were sent today, how many wait, and which could not be sent.', confirm: '' },
     { fn: 'missingFiles', label: 'Check for missing files', note: 'Looks whether the file of every document is in Cloudflare. It changes nothing.', confirm: '' }
   ];
   const ownerTools = function() {
@@ -974,6 +976,17 @@
     if (fn === 'missingFiles') {
       const r = await invokeFn('backup', { task: 'check' });
       return { ok: !r.missing.length, message: r.missing.length ? r.missing.length + ' of ' + r.files + ' documents have no file in Cloudflare.' : 'All ' + r.files + ' documents have their file.', log: r.missing.join('\n') };
+    }
+    if (fn === 'mailTest' || fn === 'mailStatus') {
+      let to = '';
+      if (fn === 'mailTest') {
+        to = (await rpcCall('mail_test')).to;
+        await new Promise(function(r) { setTimeout(r, 8000); });   // it goes out right after the call
+      }
+      const r = await rpcCall('mail_status'), ok = !r.note && !(r.failed || []).length;
+      return { ok: ok, message: r.note ? 'The emails are not going out: ' + r.note : to ? 'The test email was sent to ' + to + '. Look in your inbox, and in Spam.' : r.sent + ' emails were sent in the last 24 hours.',
+        log: 'Last email: ' + (r.at ? new Date(r.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'none yet') + '\nSent in the last 24 hours: ' + r.sent + ' (Gmail allows 500)\nWaiting: ' + r.waiting +
+          ((r.failed || []).length ? '\nNot sent:\n' + r.failed.join('\n') : '') };
     }
     throw new Error('Unknown task.');
   }
@@ -1048,16 +1061,28 @@
    */
   async function sendOn(answer, p, docId) {
     const res = await answer, me = currentProfile || {};
-    if (!res || p.emailCoordinator !== true || !(me.is_admin || ['Publisher', 'Administrator'].indexOf(me.role) !== -1)) return res;
-    let note;
-    try {
-      const done = await rpcCall('letter_assign', { p_payload: { documentId: String(docId || res.id), coordinator: p.coordinator || '', dueDate: p.dueDate || '', priority: p.priority || '' } });
-      note = ' Sent for action: ' + done.message;
-    } catch (e) {
-      note = ' It was not sent for action (' + e.message + '). Press Assign on the document instead.';
+    if (!res) return res;
+    const id = String(docId || res.id || '');
+    let note = '';
+    if (docId && p.emailDiaryClerk === true) {   // an upload asks for the number by itself
+      try { note += (await rpcCall('diary_ask', { p_doc_id: id })).message; } catch (e) { note += ' The Diary Clerk was not asked for a number (' + e.message + ').'; }
     }
-    return Object.assign({}, res, { message: String(res.message || '').replace(/ \(Coordinator saved;[^)]*\)/, '') + note });
+    if (p.emailCoordinator !== true) return note ? Object.assign({}, res, { message: String(res.message || '') + note }) : res;
+    if (!(me.is_admin || ['Publisher', 'Administrator'].indexOf(me.role) !== -1)) {
+      try { note += (await rpcCall('mail_document', { p_doc_id: id })).message; } catch (e) { note += ' It was not emailed to the coordinator (' + e.message + ').'; }
+      return Object.assign({}, res, { message: String(res.message || '') + note });
+    }
+    try {
+      const done = await rpcCall('letter_assign', { p_payload: { documentId: id, coordinator: p.coordinator || '', dueDate: p.dueDate || '', priority: p.priority || '' } });
+      note += ' Sent for action: ' + done.message;
+    } catch (e) {
+      note += ' It was not sent for action (' + e.message + '). Press Assign on the document instead.';
+    }
+    return Object.assign({}, res, { message: String(res.message || '') + note });
   }
+
+  const TELLS = ['assignLetter', 'reassignLetter', 'reportReceiptProblem', 'submitLetterAction', 'reviewLetterAction', 'createNewLetter', 'recordReply', 'recordOwnLetter', 'recordNewLetter', 'uploadSignedLetter',
+    'uploadFinalLetter', 'addEnclosure', 'saveDocument', 'saveOfficeDocument', 'updateDocumentMetadata'];
 
   const HANDLERS = {
     getAdminData: function() { return rpcCall('admin_get_data'); },
@@ -1568,7 +1593,12 @@
         console.warn('[eDak migration] Unmapped server call:', fn, args);
         throw new Error('This action (' + fn + ') is scheduled for the next migration step (AI / PDF letters / Website Editor).');
       }
-      return await handler.apply(null, args);
+      const answer = await handler.apply(null, args);
+      // What the change told others by email is offered on WhatsApp too (the page shows "Send on WhatsApp").
+      if (TELLS.indexOf(fn) !== -1 && answer && typeof answer === 'object') {
+        try { const list = await rpcCall('mail_offers'); if (list && list.length) answer.whatsapp = list; } catch (e) { /* only a help */ }
+      }
+      return answer;
     } finally {
       waiting--;
     }
