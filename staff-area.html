@@ -3,9 +3,9 @@
 <head>
   <!-- Made by tools/build-staff-pages.js from apps-script/Members.html. Do not edit: edit that file and run the tool. -->
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com; frame-src 'self' https://*.r2.cloudflarestorage.com blob:; form-action 'self'; base-uri 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com https://foefbgvfaztoscqvilhf.supabase.co; frame-src 'self' https://*.r2.cloudflarestorage.com https://foefbgvfaztoscqvilhf.supabase.co blob:; form-action 'self'; base-uri 'none'; object-src 'none'">
   <meta name="robots" content="noindex">
-  <meta name="page-version" content="f69145ae7c58">
+  <meta name="page-version" content="221542bc6789">
   <meta name="theme-color" content="#173b5f">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
@@ -13,7 +13,7 @@
   <script>window.STAFF_PAGE = "members";</script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="staff-api.js?v=15"></script>
+  <script src="staff-api.js?v=16"></script>
   <base target="_top">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
@@ -1728,7 +1728,7 @@ window.SchoolGroups = (function() {
     const $ = id => document.getElementById(id);
     const say = (t, ok) => { const m = $('ltDlgMsg'); if (m) { m.textContent = t; m.className = 'lt-msg' + (t ? ok ? ' ok' : ' bad' : ''); } };
     const file = /\/file\/d\/([\w-]+)/.exec(d.url || '');
-    const link = file ? 'https:\/\/atulchamba.github.io/eDak/staff.html?open=' + file[1] : '';
+    const link = file ? 'https:\/\/atulchamba.github.io/eDak/staff.html?open=' + file[1] + (window.EDAK_CONFIG.TEST ? '&test=1' : '') : '';
     const about = d.title + (d.reference ? '\nNo. ' + d.reference : '') + (d.dated ? '\nDated ' + d.dated : '');
     const typedIn = id => [...new Set(($(id) ? $(id).value : '').toLowerCase().split(/[\s,;]+/).filter(Boolean))];
     const good = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
@@ -7737,7 +7737,7 @@ const DocWindows = (function() {
     const file = /\/file\/d\/([\w-]+)/.exec(d.viewUrl || '');
     return file ? openLink(file[1]) : '';
   }
-  function openLink(fileId) { return 'https:\/\/atulchamba.github.io/eDak/staff.html?open=' + fileId; }
+  function openLink(fileId) { return 'https:\/\/atulchamba.github.io/eDak/staff.html?open=' + fileId + (window.EDAK_CONFIG.TEST ? '&test=1' : ''); }
   function whatsAppHref(title, link) { return 'https:\/\/wa.me/?text=' + encodeURIComponent('DIET Chamba: ' + title + '\n' + link); }
   const NOT_OPEN = 'Only its Office Head and DIET\'s Uploaders, Publishers and Administrators can open this link now, because the document is not published or is outside its visibility period.';
   /**

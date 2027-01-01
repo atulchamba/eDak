@@ -1,0 +1,22 @@
+.testpage{background:var(--n-50);color:var(--n-900)}
+.testpage main{max-width:960px;margin:0 auto;padding:var(--s-6) var(--s-4) var(--s-10);font-size:16px;line-height:1.5}
+.testpage h1{color:var(--n-900);margin:0 0 var(--s-2);font-size:26px;line-height:1.25}
+.testpage h2{margin:var(--s-6) 0 var(--s-2);font-size:18px;color:var(--n-900)}
+.testpage p{margin:0 0 var(--s-3);color:var(--n-700)}
+.testpage label{display:block;margin-bottom:4px;font-weight:650}
+.testpage input{width:100%;max-width:420px;min-height:48px;padding:0 14px;border:1px solid var(--n-300);border-radius:var(--r-md);background:var(--n-0);color:var(--n-900);font:inherit}
+.testpage form{margin:var(--s-4) 0}
+.testpage .row{display:flex;gap:var(--s-2);max-width:540px}
+.testpage .row input{flex:1 1 auto;min-width:0}
+.testpage button{min-height:48px;padding:8px 18px;border:1px solid var(--n-300);border-radius:var(--r-md);background:var(--n-0);color:var(--primary-700);font:inherit;font-weight:650;cursor:pointer}
+.testpage button:hover{background:var(--primary-50)}
+.testpage :is(button,input):focus-visible{outline:2px solid var(--primary-500);outline-offset:2px}
+.testpage button:disabled{opacity:.6;cursor:default}
+.testpage .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-2)}
+@media(max-width:560px){.testpage .grid{grid-template-columns:minmax(0,1fr)}}
+.testpage .grid button{display:block;width:100%;padding:10px 14px;text-align:left;overflow-wrap:anywhere}
+.testpage .grid small{display:block;color:var(--n-600);font-size:14px;font-weight:450}
+#msg{min-height:1.5em;font-weight:650;color:var(--primary-700)}
+#msg.bad{color:var(--danger-600)}
+.testpage .leave{margin-top:var(--s-8);padding-top:var(--s-4);border-top:1px solid var(--n-200)}
+.testpage .leave a{display:inline-block;padding:10px 0;color:var(--primary-600)}
