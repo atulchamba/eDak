@@ -1042,6 +1042,23 @@
     return Object.assign({}, res, { share: { title: p.title, fileId: String(res.id), open: open } });
   }
 
+  /**
+   * "Email this document to ..." was ticked: a Publisher or an Administrator sends it to the coordinator for action, as on
+   * the website. The document is saved already, so a problem here is only told.
+   */
+  async function sendOn(answer, p, docId) {
+    const res = await answer, me = currentProfile || {};
+    if (!res || p.emailCoordinator !== true || !(me.is_admin || ['Publisher', 'Administrator'].indexOf(me.role) !== -1)) return res;
+    let note;
+    try {
+      const done = await rpcCall('letter_assign', { p_payload: { documentId: String(docId || res.id), coordinator: p.coordinator || '', dueDate: p.dueDate || '', priority: p.priority || '' } });
+      note = ' Sent for action: ' + done.message;
+    } catch (e) {
+      note = ' It was not sent for action (' + e.message + '). Press Assign on the document instead.';
+    }
+    return Object.assign({}, res, { message: String(res.message || '').replace(/ \(Coordinator saved;[^)]*\)/, '') + note });
+  }
+
   const HANDLERS = {
     getAdminData: function() { return rpcCall('admin_get_data'); },
     // The page without the people, and the people for the two tabs that show them.
@@ -1448,7 +1465,7 @@
       p.r2Key = up.r2Key;
       p.sizeBytes = up.sizeBytes;
       p.mimeType = up.mimeType;
-      return withShare(rpcCall('doc_save', { p_payload: p, p_is_office: false }), p);
+      return withShare(sendOn(rpcCall('doc_save', { p_payload: p, p_is_office: false }), p), p);
     },
     async saveOfficeDocument(payload) {
       const p = Object.assign({}, payload || {});
@@ -1480,7 +1497,7 @@
         f.uploadedFileName = f.file.fileName;
       }
       delete f.file;
-      return rpcCall('doc_update_metadata', { p_doc_id: String(docId || ''), p_fields: f });
+      return sendOn(rpcCall('doc_update_metadata', { p_doc_id: String(docId || ''), p_fields: f }), f, docId);
     },
     updateDocumentStatus: function(docId, visibility, status, privacy) {
       return rpcCall('doc_update_status', {
