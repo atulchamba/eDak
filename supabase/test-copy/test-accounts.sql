@@ -120,3 +120,23 @@ begin
 end;
 $$;
 select public._test_fill();
+
+-- The same rights as in the real one: helpers (_...) cannot be called from outside.
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure::text as sig, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
+    and not exists (select 1 from pg_depend x where x.objid = p.oid and x.deptype = 'e') loop
+    execute 'revoke all on function ' || f.sig || ' from public, anon';
+    if (f.proname ~ '^_' and f.proname not in ('_group_of', '_office_udise', '_people_i_see', '_see_all_people'))
+      or f.proname in ('handle_new_user', 'backup_data', 'backup_done', 'mail_take', 'mail_done') then
+      execute 'revoke all on function ' || f.sig || ' from authenticated';
+    end if;
+  end loop;
+  revoke all on public.register_counters from authenticated;
+  -- Files of the test copy stay in its own storage, not in Cloudflare.
+  if to_regclass('storage.buckets') is not null then
+    insert into storage.buckets (id, name, public, file_size_limit) values ('test-files', 'test-files', false, 10485760) on conflict do nothing;
+  end if;
+end;
+$$;
