@@ -382,6 +382,7 @@
         }
 
         const item = {
+          row: rowNo,
           udise: udise,
           school_name: name,
           school_type: type,
@@ -420,7 +421,7 @@
       }
       return {
         added: added, changed: changed, same: same, wrong: wrong,
-        errors: errors, notes: notes, schools: previewSchools,
+        errors: errors, notes: notes, schools: previewSchools, items: prepared,
         message: added + ' new, ' + changed + ' updated, ' + same + ' unchanged' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
@@ -570,6 +571,7 @@
         if (ex) changed++; else added++;
 
         prepared.push({
+          row: rowNo,
           udise: udise,
           school_name: name,
           school_type: type,
@@ -605,7 +607,7 @@
       }
       return {
         added: added, changed: changed, same: same, wrong: wrong,
-        errors: errors, notes: notes, schools: previewSchools,
+        errors: errors, notes: notes, schools: previewSchools, items: prepared,
         message: added + ' new, ' + changed + ' to update/sync' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
@@ -634,7 +636,7 @@
         if (!isValidEmail(email)) { wrong++; pushError(errors, MAX_ERRS, rowNo, 'Valid Email is required.'); continue; }
 
         if (staffEmails.has(email)) changed++; else added++;
-        prepared.push({ email: email, name: name, designation: desig, mobile: mobile, group_name: grp, block: block, is_head: 'true' });
+        prepared.push({ row: rowNo, email: email, name: name, designation: desig, mobile: mobile, group_name: grp, block: block, is_head: 'true' });
       }
 
       if (save) {
@@ -649,7 +651,7 @@
         };
       }
       return {
-        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes,
+        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes, items: prepared,
         message: added + ' new, ' + changed + ' to update' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
@@ -703,7 +705,7 @@
 
         if (staffEmails.has(email)) changed++; else added++;
         prepared.push({
-          email: email, name: name, designation: desig, mobile: mobile,
+          row: rowNo, email: email, name: name, designation: desig, mobile: mobile,
           group_name: grp, block: block, udise: udise, school: school,
           interventions: ivMatch.matched.join('; '), is_head: 'false'
         });
@@ -721,12 +723,95 @@
         };
       }
       return {
-        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes.slice(0, 30),
+        added: added, changed: changed, same: 0, wrong: wrong, errors: errors, notes: notes.slice(0, 30), items: prepared,
         message: added + ' new, ' + changed + ' to update' + (wrong ? ', ' + wrong + ' with mistakes' : '') + '.'
       };
     }
 
     throw new Error('Unknown Excel upload kind: ' + kind);
+  }
+
+  /**
+   * A sheet from the pages Schools, Staff, and Blocks and offices: what would change, or saves it. An Administrator's goes to the
+   * database in parts; a DEO's row by row through the same functions as the forms, which check the block.
+   */
+  async function setupSheet(kind, rows, save) {
+    const data = await rpcCall('setup_get_data');
+    if (!data.admin && ['schools', 'offices', 'staff'].indexOf(kind) === -1) throw new Error('Only an Administrator can upload this sheet.');
+    if (kind === 'teachers' || (data.admin && save)) return handlePeopleSheet(kind, rows, save);
+    const plan = await handlePeopleSheet(kind, rows, false);
+    const key = function(v) { return String(v == null ? '' : v).trim(); }, yes = function(v) { return v ? 'Yes' : 'No'; };
+    const school = {}, byMail = {}, head = {};
+    data.schools.forEach(function(s) { school[s.udise] = s; });
+    data.staff.forEach(function(p) {
+      if (p.email) byMail[p.email] = p;
+      p.posts.forEach(function(o) { if (o.head && !head[o.office]) head[o.office] = p; });
+    });
+    const schoolName = function(u) { return school[u] ? school[u].name : u; };
+    const officeOf = function(x) { return x.group_name === 'DIET' ? 'DIET' : x.group_name === 'BPOs' ? 'BPO:' + x.block : x.group_name === 'BEEOs' ? 'BEEO:' + x.block : 'SCHOOL:' + x.udise; };
+    const officeName = function(o) { return /^SCHOOL:/.test(o) ? schoolName(o.slice(7)) : o === 'DIET' ? 'DIET Chamba' : o ? o.replace(':', ' office, ') : ''; };
+    const postOf = function(p) { return (p && p.posts[0]) || { office: '', designation: '' }; };
+    // [what, now, new]; an empty box in the sheet changes nothing.
+    const differ = function(list) { return list.filter(function(c) { return key(c[2]) !== '' && key(c[1]) !== key(c[2]); }).map(function(c) { return c.slice(0, 3).map(key); }); };
+    const schools = kind === 'schools' || kind === 'udise';
+    const out = { added: 0, changed: 0, same: 0, wrong: plan.wrong, errors: plan.errors, notes: plan.notes, list: [] }, todo = [];
+
+    plan.items.forEach(function(x) {
+      const was = schools ? school[x.udise] : byMail[x.email], name = schools ? x.school_name : x.name;
+      if (!data.admin && x.block !== data.block) {
+        out.wrong++;
+        pushError(out.errors, 50, x.row, name + ' is ' + (x.block ? 'in ' + x.block + ' block' : 'not in your block') + '. You enter data for ' + data.block + ' block only.');
+        return;
+      }
+      let what = [];
+      if (was && schools) {
+        const h = head['SCHOOL:' + x.udise], hostel = head['SCHOOL:9' + x.udise.slice(1)];
+        what = differ([['School', was.name, x.school_name], ['School type', was.type, x.school_type], ['Block', was.block, x.block], ['Cluster school', schoolName(was.cluster), x.reports_to && schoolName(x.reports_to)],
+          ['PM SHRI', yes(was.pmshri), x.pm_shri], ['CBSE', yes(was.cbse), x.cbse], ['KGBV hostel', yes(was.kgbv), x.kgbv_hostel], ['KGBV name', was.kgbvName, x.kgbv_name], ['Email of the school', was.email, x.school_email],
+          ['Head', h && h.name, x.head_name], ['Designation of the head', postOf(h).designation, x.head_name && x.designation], ['WhatsApp number of the head', h && h.mobile, x.whatsapp_number], ['Email of the head', h && h.email, x.email],
+          ['Warden', hostel && hostel.name, x.warden_name], ['Email of the Warden', hostel && hostel.email, x.warden_email]]);
+      } else if (was) {
+        const mine = was.interventions.map(function(v) { return v[0]; }).sort().join(', ');
+        what = differ([['Name', was.name, x.name], ['Designation', postOf(was).designation, x.designation], ['WhatsApp number', was.mobile, x.mobile], ['Works at', officeName(postOf(was).office), officeName(officeOf(x))],
+          ['Interventions', mine, x.interventions && x.interventions.split('; ').sort().join(', ')]]);
+      }
+      if (was && !what.length) { out.same++; return; }
+      if (was) out.changed++; else out.added++;
+      if (out.list.length < 300) out.list.push([x.row, name, was ? 'changed' : 'new', what]);
+      todo.push(x);
+    });
+    // The rows that are the same already were left out of a UDISE report before.
+    if (kind === 'udise') out.same += plan.same;
+    out.message = out.added + ' new, ' + out.changed + ' to change, ' + out.same + ' already the same' + (out.wrong ? ', ' + out.wrong + ' with a mistake' : '') + '.';
+    if (!save) return out;
+
+    const person = async function(office, x) {
+      const old = x.old, there = postOf(old).office;
+      if (old && there !== office) await rpcCall('setup_transfer', { p: { id: old.id, office: office, designation: x.designation } });
+      await rpcCall('setup_save_staff', { p: { id: old ? old.id : '', name: x.name, mobile: x.mobile || (old ? old.mobile : ''), email: x.email || (old ? old.email : ''), office: office, designation: x.designation,
+        interventions: x.interventions ? x.interventions.split('; ') : undefined } });
+    };
+    let added = 0, changed = 0;
+    for (const x of todo) {
+      try {
+        if (schools) {
+          const s = school[x.udise] || {}, pick = function(v, now) { return v ? v === 'Yes' : !!now; };
+          await rpcCall('setup_save_school', { p: { was: s.udise || '', name: x.school_name, udise: x.udise, type: x.school_type, block: x.block, cluster: x.reports_to || s.cluster || '', email: s.email || '',
+            pmshri: pick(x.pm_shri, s.pmshri), cbse: pick(x.cbse, s.cbse), kgbv: pick(x.kgbv_hostel, s.kgbv), kgbvName: x.kgbv_name || s.kgbvName || '' } });
+          const office = 'SCHOOL:' + x.udise, hostel = 'SCHOOL:9' + x.udise.slice(1);
+          const same = function(p, n) { return p && nameKey(p.name) === nameKey(n) ? p : null; };
+          if (x.head_name) await person(office, { old: same(head[office], x.head_name) || (x.email && byMail[x.email]), name: x.head_name, mobile: x.whatsapp_number, email: x.email, designation: x.designation });
+          if (x.warden_name) await person(hostel, { old: same(head[hostel], x.warden_name) || (x.warden_email && byMail[x.warden_email]), name: x.warden_name, mobile: x.warden_whatsapp, email: x.warden_email, designation: 'Warden' });
+          if (x.bpo === 'Yes') await rpcCall('setup_save_block', { p_block: x.block, p_udise: x.udise, p_bpo: true });
+        } else await person(officeOf(x), Object.assign({ old: byMail[x.email] }, x));
+        if (schools ? school[x.udise] : byMail[x.email]) changed++; else added++;
+      } catch (e) {
+        out.wrong++;
+        pushError(out.errors, 50, x.row, String((e && e.message) || e));
+      }
+    }
+    return { added: added, changed: changed, same: out.same, wrong: out.wrong, errors: out.errors, notes: out.notes,
+      message: added + ' added, ' + changed + ' changed, ' + out.same + ' already the same' + (out.wrong ? ', ' + out.wrong + ' left out' : '') + '.' };
   }
 
   /* ---------------- Server call handler map ---------------- */
@@ -799,7 +884,7 @@
     async getAdminPage() {
       const all = await rpcCall('admin_get_data');
       staffList = { stamp: all.stamp, signIns: all.signIns || [], at: Date.now() };
-      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: false });
+      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: true });
     },
     async getAdminPeople() {
       if (!staffList || Date.now() - staffList.at > 10000) await HANDLERS.getAdminPage();
@@ -812,7 +897,22 @@
         return HANDLERS[n]().then(function(x) { return { result: x }; }, function(e) { return { error: String((e && e.message) || e) }; });
       })) };
     },
-    getMembersPageData: function() { return rpcCall('get_members_page_data'); },
+    async getMembersPageData() {
+      const all = await rpcCall('get_members_page_data');
+      if (all.role || (all.groups || [])[0] !== 'DEOs') return all;
+      return Object.assign(all, { setup: true, canEditDirectory: false });   // the DEO of a block has the new pages instead
+    },
+
+    // Schools, Staff, Blocks and offices, Interventions
+    getSetupData: function() { return rpcCall('setup_get_data'); },
+    saveStaffRecord: function(x) { return rpcCall('setup_save_staff', { p: x || {} }); },
+    transferStaff: function(x) { return rpcCall('setup_transfer', { p: x || {} }); },
+    setSecondCharge: function(id, on) { return rpcCall('setup_charge', { p_id: String(id || ''), p_on: !!on }); },
+    removeStaffRecord: function(id) { return rpcCall('setup_remove_staff', { p_id: String(id || '') }); },
+    saveSchoolRecord: function(x) { return rpcCall('setup_save_school', { p: x || {} }); },
+    removeSchoolRecord: function(udise) { return rpcCall('setup_remove_school', { p_udise: String(udise || '') }); },
+    saveBlockRecord: function(block, udise, bpo) { return rpcCall('setup_save_block', { p_block: block || '', p_udise: udise || '', p_bpo: !!bpo }); },
+    uploadSetupSheet: function(kind, rows, save) { return setupSheet(kind, rows, save); },
     async getMyLetters() {
       const all = await rpcCall('get_my_letters_summary');
       letterSenders = (all.aiSenders || []).concat(all.aiMe || []);
