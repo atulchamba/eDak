@@ -2,7 +2,7 @@
 
 // Change this number whenever you want every device to drop its old cached files,
 // and change the ?v= numbers here and in index.html / staff.html to match.
-const CACHE = 'edak-v43';
+const CACHE = 'edak-v44';
 // The present website (DIET-Chamba-WebSite) is on the same address, so every saved name here starts
 // with 'edak-' and only those are ever deleted.
 // Photos of the pages, kept by app.js; they stay when the files above change.
@@ -16,7 +16,7 @@ const SHELL = [
   './pages.js?v=40',
   './app.js?v=40',
   './staff.js?v=40',
-  './staff-api.js?v=9',
+  './staff-api.js?v=10',
   './fonts/inter-latin.woff2',
   './manifest.webmanifest',
   './images/diet-saru.jpg',
