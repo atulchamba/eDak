@@ -5,9 +5,9 @@
  * and role-based routing to admin.html (Admins / role holders) or staff-area.html.
  */
 (function() {
-  const STORE = 'dietStaff';
-  const HINT = 'dietStaffHint';
-  const OPEN = 'dietStaffOpen';
+  const STORE = 'edakStaff';
+  const HINT = 'edakStaffHint';
+  const OPEN = 'edakStaffOpen';
   const PAGES = { admin: 'admin.html', members: 'staff-area.html' };
 
   const button = document.getElementById('gbutton');

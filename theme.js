@@ -2,7 +2,7 @@
 // Appearance (Auto, Light or Dark), chosen under More and kept on this device. Loaded in the <head>
 // so the page never flashes in the wrong colours. The staff pages do the same (apps-script/Theme.html).
 (function() {
-  var KEY = 'diet-theme';
+  var KEY = 'edak-theme';
   var system = window.matchMedia('(prefers-color-scheme: dark)');
   var choice = 'auto';
   function read() {

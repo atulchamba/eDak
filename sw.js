@@ -2,19 +2,21 @@
 
 // Change this number whenever you want every device to drop its old cached files,
 // and change the ?v= numbers here and in index.html / staff.html to match.
-const CACHE = 'diet-chamba-v42';
+const CACHE = 'edak-v43';
+// The present website (DIET-Chamba-WebSite) is on the same address, so every saved name here starts
+// with 'edak-' and only those are ever deleted.
 // Photos of the pages, kept by app.js; they stay when the files above change.
-const PHOTOS = 'diet-chamba-photos';
+const PHOTOS = 'edak-photos';
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=39',
-  './theme.js?v=39',
-  './signed-in.js?v=39',
-  './pages.js?v=39',
-  './app.js?v=39',
-  './staff.js?v=39',
-  './staff-api.js?v=8',
+  './styles.css?v=40',
+  './theme.js?v=40',
+  './signed-in.js?v=40',
+  './pages.js?v=40',
+  './app.js?v=40',
+  './staff.js?v=40',
+  './staff-api.js?v=9',
   './fonts/inter-latin.woff2',
   './manifest.webmanifest',
   './images/diet-saru.jpg',
@@ -39,7 +41,7 @@ self.addEventListener('activate', function(event) {
   event.waitUntil(
     caches.keys()
       .then(function(keys) {
-        return Promise.all(keys.filter(function(k) { return k !== CACHE && k !== PHOTOS; })
+        return Promise.all(keys.filter(function(k) { return k.indexOf('edak-') === 0 && k !== CACHE && k !== PHOTOS; })
           .map(function(k) { return caches.delete(k); }));
       })
       .then(function() { return self.clients.claim(); })

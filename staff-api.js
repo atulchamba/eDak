@@ -5,8 +5,8 @@
  * and R2 Edge Functions. Includes full client-side validation & preview for all 5 Excel importers.
  */
 (function() {
-  const STORE = 'dietStaff';
-  const HINT = 'dietStaffHint';
+  const STORE = 'edakStaff';
+  const HINT = 'edakStaffHint';
   const PAGES = { admin: 'admin.html', members: 'staff-area.html' };
   const SCHOOL_TYPES = ['GSSS', 'GHS', 'GMS', 'CGPS', 'GPS'];
   const DEFAULT_DESIG = {
@@ -1216,7 +1216,7 @@
   (function newestPage() {
     const mine = (document.querySelector('meta[name="page-version"]') || {}).content;
     if (!mine) return;
-    const SEEN = 'dietStaffNewest';
+    const SEEN = 'edakStaffNewest';
     const seen = function() { try { return JSON.parse(sessionStorage.getItem(SEEN) || '[]'); } catch (e) { return []; } };
     const note = function(v) { sessionStorage.setItem(SEEN, JSON.stringify(seen().filter(function(x) { return x !== v; }).concat(v).slice(-20))); };
     try { note(mine); } catch (e) { return; }
