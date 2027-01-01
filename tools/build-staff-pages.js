@@ -14,7 +14,7 @@ const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'apps-script');
-const VERSION = '8';   // keep in sync with sw.js
+const VERSION = '9';   // keep in sync with sw.js
 const PAGES = [
   { from: 'Admin.html', to: 'admin.html', page: 'admin' },
   { from: 'Members.html', to: 'staff-area.html', page: 'members' }
@@ -60,6 +60,22 @@ function rewriteSiteUrls(html) {
     .split('DIET-Chamba-WebSite\\/?').join('eDak\\/?');
 }
 
+// eDak and the present website share the address atulchamba.github.io, and with it everything a browser
+// saves. Own names keep a sign-in, a theme or a saved list of one from replacing that of the other.
+const OWN_NAMES = [
+  ['dietStaff', 'edakStaff'],
+  ['diet-chamba-site-v1', 'edak-site-v1'],
+  ['diet-chamba-site-preview', 'edak-site-preview'],
+  ['diet-chamba-photos', 'edak-photos'],
+  ['diet-chamba-saved-v1', 'edak-saved-v1'],
+  ['diet-theme', 'edak-theme'],
+  ["'ltSigner:'", "'edakSigner:'"],
+  ["'ltLastFrom'", "'edakLastFrom'"]
+];
+function ownNames(html) {
+  return OWN_NAMES.reduce(function(text, n) { return text.split(n[0]).join(n[1]); }, html);
+}
+
 function build(p) {
   let html = read(p.from).replace(/\r\n/g, '\n');
   const where = p.from;
@@ -89,7 +105,7 @@ function build(p) {
     '  <script src="config.js"></script>\n' +
     '  <script src="staff-api.js?v=' + VERSION + '"></script>\n', where);
 
-  html = rewriteSiteUrls(html);
+  html = ownNames(rewriteSiteUrls(html));
 
   const left = html.match(/<\?[\s\S]*?\?>/);
   if (left) throw new Error(where + ': template part left over: ' + left[0].slice(0, 80));

@@ -28,9 +28,9 @@ function supabaseRest(path) {
     credentials: 'omit'
   }).then(function(res) { return res.ok ? res.json() : []; });
 }
-const SITE_KEY = 'diet-chamba-site-v1';         // { n, at, site }: also written by Edit website after a Save
-const PREVIEW_KEY = 'diet-chamba-site-preview'; // the pages as they are in Edit website, not saved yet
-const PHOTOS = 'diet-chamba-photos';            // kept by sw.js; a photo never changes under its number
+const SITE_KEY = 'edak-site-v1';         // { n, at, site }: also written by Edit website after a Save
+const PREVIEW_KEY = 'edak-site-preview'; // the pages as they are in Edit website, not saved yet
+const PHOTOS = 'edak-photos';            // kept by sw.js; a photo never changes under its number
 const CHECK_AFTER = 60000;
 const PREVIEW = new URLSearchParams(location.search).get('preview') === '1';   // shown inside Edit website
 
@@ -416,7 +416,7 @@ if ('serviceWorker' in navigator) {
 /* ------------------------------------------------------------------ */
 document.addEventListener('DOMContentLoaded', function() {
   // The list of public documents that earlier versions kept on this device. (The bookmarks,
-  // diet-chamba-saved-v1, stay: the staff area shows them.)
+  // edak-saved-v1, stay: the staff area shows them.)
   try { localStorage.removeItem('diet-chamba-public-v1'); } catch (e) { /* storage blocked: nothing kept */ }
 
   // Each page has its own address (#about ...), so the phone's Back button works.

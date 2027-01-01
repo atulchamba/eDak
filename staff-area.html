@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com; frame-src 'self' https://*.r2.cloudflarestorage.com blob:; form-action 'self'; base-uri 'none'; object-src 'none'">
   <meta name="robots" content="noindex">
-  <meta name="page-version" content="c6ddda6a1c87">
+  <meta name="page-version" content="007a50eccbf1">
   <meta name="theme-color" content="#173b5f">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
@@ -13,7 +13,7 @@
   <script>window.STAFF_PAGE = "members";</script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="staff-api.js?v=8"></script>
+  <script src="staff-api.js?v=9"></script>
   <base target="_top">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
@@ -25,7 +25,7 @@
 <script>
 // Appearance (Auto, Light or Dark), chosen in the menu and kept on this device: the same as theme.js.
 (function() {
-  var KEY = 'diet-theme';
+  var KEY = 'edak-theme';
   var system = window.matchMedia('(prefers-color-scheme: dark)');
   var choice = 'auto';
   function read() {
@@ -1209,7 +1209,7 @@ details.lt-box.lt-more{margin:0}.lt-more>summary .lt-meta{font-weight:400}.lt-mo
      the name the public website used before documents moved here, so older bookmarks are still there. -->
 <script>
   const Saved = (function() {
-    const KEY = 'diet-chamba-saved-v1';
+    const KEY = 'edak-saved-v1';
     const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v17l-6-4.5L6 21z"/></svg>';
     const safe = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
     let ids = [];
@@ -4959,7 +4959,7 @@ The Principal, GSSS Tissa"></textarea></label>
     };
     const senderOf = () => senders.find(x => x.name === $('aiSender').value);
     // The signing officer's name and phone are remembered on this device, for each letterhead.
-    const signerKey = () => 'ltSigner:' + $('aiSender').value;
+    const signerKey = () => 'edakSigner:' + $('aiSender').value;
     const holder = () => { if ((senderOf() || {}).officer) return senderOf().officer; const some = (opts.steps && (senderOf() || {}).people) || []; return some.length === 1 ? some[0].name : ''; };
     const fillSigner = () => {
       let v = {};
@@ -5327,7 +5327,7 @@ The Principal, GSSS Tissa"></textarea></label>
   }
 
   function letterSteps(o) {
-    const LAST_FROM = 'ltLastFrom';
+    const LAST_FROM = 'edakLastFrom';
     const body = $('nlBody'), fields = $('nlFields');
     const field = id => $(id).closest('label');
     const reply = o.reply || null;   // the letter that is answered
@@ -7300,7 +7300,7 @@ const DocWindows = (function() {
 
   // A shared link (staff.html?open=...): the sign-in page kept which document it is for. If the
   // sign-in turns out to have ended, the page goes back to sign in and the note is still there.
-  const SHARED = 'dietStaffOpen';
+  const SHARED = 'edakStaffOpen';
   document.addEventListener('DOMContentLoaded', () => {
     let shared = null;
     try { shared = JSON.parse(localStorage.getItem(SHARED) || 'null'); } catch (err) { /* nothing kept */ }
