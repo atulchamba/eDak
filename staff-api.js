@@ -731,10 +731,62 @@
 
   /* ---------------- Server call handler map ---------------- */
 
+  /* ---------------- letters that are written here ---------------- */
+
+  const NO_AI = 'The AI is not set up for eDak yet: the Administrator has to enter its key in Supabase once.';
+  let letterSenders = [];   // whom this person's letters can be from, as the page has them
+  let pdfMaker = null;
+  // The PDF is made on the page (letter-pdf.js), which is only loaded for it.
+  function letterPdf() {
+    if (!pdfMaker) {
+      pdfMaker = new Promise(function(done, failed) {
+        const s = document.createElement('script');
+        s.src = 'letter-pdf.js?v=1';
+        s.charset = 'utf-8';
+        s.onload = function() { done(window.LetterPdf); };
+        s.onerror = function() { pdfMaker = null; s.remove(); failed(new Error('The letter could not be made. Check your internet and try again.')); };
+        document.head.appendChild(s);
+      });
+    }
+    return pdfMaker;
+  }
+  /** An office with its own letterhead gets the picture, and its height for one unit of width. */
+  async function withPicture(sender) {
+    if (!sender || !sender.hasImage) return sender;
+    const img = await downloadSpecialR2('letterhead', sender.office);
+    if (!img.data) return sender;
+    const size = await new Promise(function(done, failed) {
+      const i = new Image();
+      i.onload = function() { done(i); };
+      i.onerror = function() { failed(new Error('The letterhead of your office could not be read. Upload it again.')); };
+      i.src = 'data:image/png;base64,' + img.data;
+    });
+    return Object.assign({}, sender, { logo: img.data, ratio: size.naturalHeight / size.naturalWidth });
+  }
+  /** Without the AI, the person's own words become the draft, to be corrected on the page. */
+  function ownWords(p) {
+    const hindi = String(p.language) === 'Hindi';
+    return { to: p.to, subject: '', body: (hindi ? 'महोदय/महोदया,' : 'Sir/Madam,') + '\n\n' + String(p.points || '').trim().replace(/\s*\n\s*/g, '\n\n'), form: null, formError: '',
+      signature: '', copyTo: p.copyTo || '', referenceNumber: '', kind: p.kind || (p.itemId ? 'Reply to the sender' : 'Letter to an office'), model: '', notice: NO_AI + ' Your own words are put in the letter: correct them and write the subject.' };
+  }
+  /** eDak cannot make a Google Form: the line for its link is there, to be filled in. */
+  function withFormLine(body, wanted, hindi, noLink) {
+    if (!wanted) return { body: body.replace(/[ \t]*\[FORM\][ \t]*/gi, ''), error: '' };
+    const line = '\n\n' + (hindi ? 'गूगल फॉर्म: ' : 'Google Form: ') + noLink + '\n\n';
+    let put = false;
+    body = body.replace(/https:\/\/(?:forms\.gle|docs\.google\.com\/forms)\/\S*/g, '[FORM]').replace(/[ \t]*\[FORM\][ \t]*[.,;।]?/gi, function() { if (put) return ''; put = true; return line; });
+    if (!put) body += line;
+    return { body: body.replace(/[ \t]*\n[ \t]*\n\s*/g, '\n\n').trim(), error: 'eDak cannot make Google Forms. Make the form yourself and put its link in the letter, in the place of ' + noLink + '.' };
+  }
+
   const HANDLERS = {
     getAdminData: function() { return rpcCall('admin_get_data'); },
     getMembersPageData: function() { return rpcCall('get_members_page_data'); },
-    getMyLetters: function() { return rpcCall('get_my_letters_summary'); },
+    async getMyLetters() {
+      const all = await rpcCall('get_my_letters_summary');
+      letterSenders = (all.aiSenders || []).concat(all.aiMe || []);
+      return all;
+    },
     changeStamp: function() { return rpcCall('get_change_stamp'); },
 
     addPerson: function(email, group, name, block, meta) {
@@ -1018,8 +1070,38 @@
     getOwnLetterFile: function(docId) {
       return downloadSpecialR2('own_letter', docId);
     },
-    getUnsignedCopy: function(docId) {
-      return downloadSpecialR2('unsigned_copy', docId);
+    // An uploaded letter is its own file; one that was written here is made again from its words, marked on every page.
+    async getUnsignedCopy(docId) {
+      const kept = await rpcCall('letter_unsigned_source', { p_doc_id: String(docId || '') });
+      if (!kept) return downloadSpecialR2('unsigned_copy', docId);
+      const pdf = await letterPdf();
+      return pdf.copyOf(kept.source, await withPicture(kept.sender), 'UNSIGNED COPY - NOT ISSUED');
+    },
+    async makeLetterPdf(payload) {
+      const p = payload || {};
+      const sender = letterSenders.find(function(x) { return x.name === String(p.sender || ''); });
+      if (!sender) throw new Error('This letterhead is not of your office. Reload the page and choose who the letter is from.');
+      const pdf = await letterPdf();
+      return pdf.make(p, await withPicture(sender.office ? sender : null));
+    },
+    recordNewLetter: function(payload) { return rpcCall('letter_record_new', { p_payload: payload || {} }); },
+    recordReply: function(payload) { return rpcCall('letter_record_reply', { p_payload: payload || {} }); },
+    async draftLetterWithAi(payload) {
+      const p = payload || {};
+      const pdf = await letterPdf();
+      const got = await invokeFn('ai-letter', Object.assign({ task: 'letter' }, p));
+      if (got.noKey) return ownWords(p);
+      const cut = function(v, max) { return String(v == null ? '' : Array.isArray(v) ? v.join('\n') : v).slice(0, max); };
+      const words = pdf.paragraphs(cut(got.out.body, 11700)).slice(0, 11800);
+      const body = got.table ? pdf.withTables(words, got.out).slice(0, 11800) : words.replace(/^[ \t]*(?:\|.*|\[TABLE\s*\d*\][ \t]*)$/gim, '');
+      const form = withFormLine(body, got.form, String(p.language) === 'Hindi', pdf.NO_LINK);
+      return { to: cut(got.out.to, 4000) || p.to, subject: cut(got.out.subject, 500), body: form.body, form: null, formError: form.error,
+        signature: '', copyTo: p.copyTo || '', referenceNumber: '', kind: got.kind, model: got.model };
+    },
+    async suggestDocumentMetadata(payload) {
+      const got = await invokeFn('ai-letter', Object.assign({ task: 'details' }, payload || {}));
+      if (got.noKey) throw new Error(NO_AI);
+      return got;
     },
     letterDraftForStamp: function(docId) {
       return downloadSpecialR2('despatch_draft', docId);

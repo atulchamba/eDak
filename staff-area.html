@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com; frame-src 'self' https://*.r2.cloudflarestorage.com blob:; form-action 'self'; base-uri 'none'; object-src 'none'">
   <meta name="robots" content="noindex">
-  <meta name="page-version" content="b7877ac5c047">
+  <meta name="page-version" content="f037056e618a">
   <meta name="theme-color" content="#173b5f">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
@@ -13,7 +13,7 @@
   <script>window.STAFF_PAGE = "members";</script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="staff-api.js?v=10"></script>
+  <script src="staff-api.js?v=11"></script>
   <base target="_top">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
@@ -5057,6 +5057,7 @@ The Principal, GSSS Tissa"></textarea></label>
         fillSigner();
         putRef();
         if (opts.onDraft) opts.onDraft();
+        if (d.notice) aiMsg(d.notice, false);
         if (!opts.steps) $('aiDraft').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }).withFailureHandler(err => {
         if (!p.isConnected) return;
@@ -5535,7 +5536,7 @@ The Principal, GSSS Tissa"></textarea></label>
         if (changing) body.insertAdjacentHTML('beforeend', `<p class="ls-again">${stale ? 'Your answer changed, so the letter has to be written again. ' : ''}Writing it again removes corrections made by hand.</p>`);
         form([field('aiPoints')]);
         body.insertAdjacentHTML('beforeend', `<p class="lt-meta">🎤 To speak instead of typing, tap the microphone on your phone’s keyboard.</p>
-          <p class="lt-meta">📋 To collect details, ask for a table or a Google Form. The website makes the form and puts its link in the letter.</p>
+          <p class="lt-meta">📋 To collect details, ask for a table, or make a Google Form yourself and give its link here.</p>
           <p class="ls-label" id="nlLangLabel">Language of the letter</p><div class="ls-two" role="group" aria-labelledby="nlLangLabel">
           <button type="button" data-lang="English">English</button><button type="button" data-lang="Hindi" lang="hi">हिन्दी</button></div>`);
         const show = () => body.querySelectorAll('[data-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lang === $('aiLang').value)));
