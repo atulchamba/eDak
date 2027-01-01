@@ -736,6 +736,7 @@
   const NO_AI = 'The AI is not set up for eDak yet: the Administrator has to enter its key in Supabase once.';
   let letterSenders = [];   // whom this person's letters can be from, as the page has them
   let pdfMaker = null;
+  let staffList = null;   // everyone in Staff, as they came with the page
   // The PDF is made on the page (letter-pdf.js), which is only loaded for it.
   function letterPdf() {
     if (!pdfMaker) {
@@ -779,8 +780,38 @@
     return { body: body.replace(/[ \t]*\n[ \t]*\n\s*/g, '\n\n').trim(), error: 'eDak cannot make Google Forms. Make the form yourself and put its link in the letter, in the place of ' + noLink + '.' };
   }
 
+  /** What "Share on WhatsApp" needs in the message after an upload; never for a Private document. */
+  async function withShare(answer, p, office) {
+    const res = await answer;
+    if (!res || !res.id || res.share !== undefined) return res;
+    const me = currentProfile || {};
+    // doc_save keeps what an Uploader sends as a Private draft, whatever was ticked.
+    const own = !office && !me.is_admin && ['Publisher', 'Administrator'].indexOf(me.role) === -1;
+    if (own || p.visibility !== 'All users') return Object.assign({}, res, { share: null });
+    const at = function(t) { return t ? new Date(t).getTime() : 0; }, now = Date.now();
+    const open = p.status === 'Published' && !(at(p.visibleFrom) > now) && !(p.visibleUntil && at(p.visibleUntil) < now);
+    return Object.assign({}, res, { share: { title: p.title, fileId: String(res.id), open: open } });
+  }
+
   const HANDLERS = {
     getAdminData: function() { return rpcCall('admin_get_data'); },
+    // The page without the people, and the people for the two tabs that show them.
+    async getAdminPage() {
+      const all = await rpcCall('admin_get_data');
+      staffList = { stamp: all.stamp, signIns: all.signIns || [], at: Date.now() };
+      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: false });
+    },
+    async getAdminPeople() {
+      if (!staffList || Date.now() - staffList.at > 10000) await HANDLERS.getAdminPage();
+      return { stamp: staffList.stamp, signIns: staffList.signIns };
+    },
+    /** Several lists asked for in one moment, all at once. */
+    async readLists(names) {
+      return { answers: await Promise.all((names || []).map(function(n) {
+        if (['getAdminPage', 'getMembersPageData', 'getMyLetters'].indexOf(n) === -1) return { error: 'Unknown list.' };
+        return HANDLERS[n]().then(function(x) { return { result: x }; }, function(e) { return { error: String((e && e.message) || e) }; });
+      })) };
+    },
     getMembersPageData: function() { return rpcCall('get_members_page_data'); },
     async getMyLetters() {
       const all = await rpcCall('get_my_letters_summary');
@@ -1140,7 +1171,7 @@
       p.r2Key = up.r2Key;
       p.sizeBytes = up.sizeBytes;
       p.mimeType = up.mimeType;
-      return rpcCall('doc_save', { p_payload: p, p_is_office: false });
+      return withShare(rpcCall('doc_save', { p_payload: p, p_is_office: false }), p);
     },
     async saveOfficeDocument(payload) {
       const p = Object.assign({}, payload || {});
@@ -1150,7 +1181,7 @@
       p.r2Key = up.r2Key;
       p.sizeBytes = up.sizeBytes;
       p.mimeType = up.mimeType;
-      return rpcCall('doc_save', { p_payload: p, p_is_office: true });
+      return withShare(rpcCall('doc_save', { p_payload: p, p_is_office: true }), p, true);
     },
     async addEnclosure(payload) {
       const p = Object.assign({}, payload || {});
@@ -1257,6 +1288,7 @@
         return { ok: true, result: result };
       });
     },
+    oldLists: function() { return false; },   // eDak keeps no lists of last time
     session: function() { return currentSession ? currentSession.access_token : ''; },
     open: function(fields, target) {
       fields = fields || {};
