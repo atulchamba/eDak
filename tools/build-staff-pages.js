@@ -14,7 +14,7 @@ const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'apps-script');
-const VERSION = '9';   // keep in sync with sw.js
+const VERSION = '10';   // keep in sync with sw.js
 const PAGES = [
   { from: 'Admin.html', to: 'admin.html', page: 'admin' },
   { from: 'Members.html', to: 'staff-area.html', page: 'members' }

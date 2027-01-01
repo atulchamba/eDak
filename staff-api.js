@@ -1027,6 +1027,7 @@
     lookupDocumentsBySerial: function(text) {
       return rpcCall('letter_lookup_serials', { p_text: String(text || '') });
     },
+    getForwardTo: function(docId) { return rpcCall('letter_forward_to', { p_doc_id: String(docId || '').split('@')[0] }); },
     forwardLetter: function(payload) {
       const p = payload || {};
       return rpcCall('letter_forward', { p_doc_id: String(p.documentId || ''), p_to: Array.isArray(p.to) ? p.to : [] });
