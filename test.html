@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test eDak as different users</title>
+  <meta name="theme-color" content="#173b5f">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; connect-src 'self' https://foefbgvfaztoscqvilhf.supabase.co; style-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <script src="theme.js?v=40"></script>
+  <script src="phone-size.js?v=1"></script>
+  <link rel="stylesheet" href="styles.css?v=41">
+  <link rel="stylesheet" href="test.css?v=1">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
+  <script src="test.js?v=1" defer></script>
+</head>
+<body class="testpage">
+  <main>
+    <h1>Test eDak as different users</h1>
+    <p>This is a separate test copy. Its people, schools and letters are made up, it sends no emails, and nothing here reaches the real eDak.</p>
+    <form id="codeForm" autocomplete="off">
+      <label for="code">Test code</label>
+      <input id="code" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </form>
+    <p id="msg" role="status" aria-live="polite"></p>
+    <p><strong>Press a person to sign in as them.</strong> To be two people at once, open this page again in another tab.</p>
+    <div id="people"></div>
+    <section>
+      <h2>Somebody you added yourself</h2>
+      <p>Anyone you add with an email in Staff can sign in here with the same test code.</p>
+      <form id="otherForm" autocomplete="off">
+        <label for="other">Email</label>
+        <div class="row"><input id="other" type="email" autocomplete="off"><button type="submit">Sign in</button></div>
+      </form>
+    </section>
+    <section>
+      <h2>Start afresh</h2>
+      <p>Deletes every test letter and register entry and puts the people and schools back as they were.</p>
+      <button type="button" id="afresh">Start afresh</button>
+    </section>
+    <p class="leave"><a href="test.html?leave=1">Leave the test and go to the real eDak</a></p>
+  </main>
+</body>
+</html>

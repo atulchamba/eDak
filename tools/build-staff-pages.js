@@ -14,7 +14,7 @@ const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'apps-script');
-const VERSION = '15';   // keep in sync with sw.js
+const VERSION = '16';   // keep in sync with sw.js
 const PAGES = [
   { from: 'Admin.html', to: 'admin.html', page: 'admin' },
   { from: 'Members.html', to: 'staff-area.html', page: 'members' }
@@ -26,8 +26,8 @@ const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data: blob: https:",
-  "connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com",
-  "frame-src 'self' https://*.r2.cloudflarestorage.com blob:",
+  "connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com https://foefbgvfaztoscqvilhf.supabase.co",
+  "frame-src 'self' https://*.r2.cloudflarestorage.com https://foefbgvfaztoscqvilhf.supabase.co blob:",
   "form-action 'self'",
   "base-uri 'none'",
   "object-src 'none'"
@@ -57,7 +57,10 @@ function rewriteSiteUrls(html) {
     .split('__EDAK_OPEN__').join('https://atulchamba.github.io/eDak/staff.html?open=')
     // SiteEditorUi display text & link validator regex
     .split('atulchamba.github.io/DIET-Chamba-WebSite/').join('atulchamba.github.io/eDak/')
-    .split('DIET-Chamba-WebSite\\/?').join('eDak\\/?');
+    .split('DIET-Chamba-WebSite\\/?').join('eDak\\/?')
+    // Links copied in the test copy open the test copy (config.js)
+    .split("staff.html?open=' + file[1]").join("staff.html?open=' + file[1] + (window.EDAK_CONFIG.TEST ? '&test=1' : '')")
+    .split("staff.html?open=' + fileId;").join("staff.html?open=' + fileId + (window.EDAK_CONFIG.TEST ? '&test=1' : '');");
 }
 
 // eDak and the present website share the address atulchamba.github.io, and with it everything a browser

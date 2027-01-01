@@ -1090,7 +1090,7 @@
     async getAdminPage() {
       const all = await rpcCall('admin_get_data');
       staffList = { stamp: all.stamp, signIns: all.signIns || [], at: Date.now() };
-      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: true, ownerTools: currentProfile && currentProfile.is_admin ? ownerTools() : null });
+      return Object.assign({}, all, { signIns: [], staff: [], members: [], newSheets: true, ownerTools: currentProfile && currentProfile.is_admin && !cfg.TEST ? ownerTools() : null });
     },
     async getAdminPeople() {
       if (!staffList || Date.now() - staffList.at > 10000) await HANDLERS.getAdminPage();
