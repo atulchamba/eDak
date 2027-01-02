@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://fwkukunbbymydgmdwebe.supabase.co wss://fwkukunbbymydgmdwebe.supabase.co https://*.r2.cloudflarestorage.com https://foefbgvfaztoscqvilhf.supabase.co; frame-src 'self' https://*.r2.cloudflarestorage.com https://foefbgvfaztoscqvilhf.supabase.co blob:; form-action 'self'; base-uri 'none'; object-src 'none'">
   <meta name="robots" content="noindex">
-  <meta name="page-version" content="221542bc6789">
+  <meta name="page-version" content="a889359cbff2">
   <meta name="theme-color" content="#173b5f">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
@@ -13,7 +13,7 @@
   <script>window.STAFF_PAGE = "members";</script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="staff-api.js?v=16"></script>
+  <script src="staff-api.js?v=17"></script>
   <base target="_top">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
@@ -755,6 +755,14 @@ details.lt-box.lt-more{margin:0}.lt-more>summary .lt-meta{font-weight:400}.lt-mo
   .lt-pickfoot{gap:2px var(--s-3);padding-top:var(--s-2)}
   .lt-pickacts{width:100%}.lt-pickacts [data-do=apply]{flex:1}
 }
+/* the list as a part of a question */
+dialog.lt-pick.lt-in{position:static;width:100%;max-width:none;height:auto;max-height:none;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;background:none;overflow:visible;animation:none}
+.lt-in .lt-pickhead,.lt-in [data-do=apply]{display:none}
+.lt-in .lt-picklist{max-height:max(240px,calc(100dvh - 530px))}
+.lt-inrow{display:flex;align-items:center;gap:var(--s-3)}
+.lt-inrow .lt-pickcount{flex:1;min-width:0;max-height:4.5em;overflow:auto;color:var(--n-800);font-weight:600}
+.lt-inrow .lt-pickacts{flex:none;width:auto}.lt-inrow .btn{min-height:36px;height:36px;padding:0 var(--s-3)}
+@media (min-width:641px){.lt-in .lt-picklist{max-height:max(240px,calc(100dvh - 590px))}}
 .lt-red{color:var(--danger-600)!important}.lt-red input{accent-color:var(--danger-600)}
 .btn.lt-pickbtn{width:100%;justify-content:flex-start;text-align:left;overflow:hidden;text-overflow:ellipsis}
 .lt-picksum{font-size:var(--fs-sm);color:var(--n-700);margin:var(--s-1) 0 0;line-height:1.45}
@@ -5538,7 +5546,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let saved = { sel: {}, numbered: !!o.numbered, naAll: false };   // sel: { name: { na } }
     (o.first || []).forEach(k => { saved.sel[k.name] = { na: false }; });
     let now = saved;
-    let applied = false;    // since it was opened
+    let part = false;       // shown inside a question (letterSteps): every tick counts at once
     const d = document.createElement('dialog');
     d.className = 'lt-pick';
     d.setAttribute('aria-label', o.title);
@@ -5601,7 +5609,10 @@ document.addEventListener('DOMContentLoaded', function() {
           r.querySelector('.lt-red').hidden = !s;
         }
       });
-      q('.lt-pickcount').textContent = Object.keys(now.sel).length + ' selected';
+      const n = Object.keys(now.sel).length;
+      if (part && n && q('.lt-msg.bad')) say('', true);   // “Choose at least one” is answered
+      q('.lt-pickcount').textContent = !part ? n + ' selected' : n ? '✓ ' + summary() : 'Nobody is ticked yet.';
+      if (part && o.onLive) o.onLive();
       q('.lt-picknum').checked = now.numbered;
       if (q('[data-do=clear]')) q('[data-do=clear]').disabled = !Object.keys(now.sel).length && !now.naAll;
       if (o.endorse) q('.lt-pickna').checked = now.naAll;
@@ -5701,13 +5712,10 @@ document.addEventListener('DOMContentLoaded', function() {
           if (q('.lt-pickadd input').value.trim() && !add()) return;   // written, but “+ Add” not pressed
           if (o.need && !Object.keys(now.sel).length) { say('Choose at least one recipient.', false); return; }
         }
-        applied = true;
         const changed = JSON.stringify(saved) !== JSON.stringify(now);
         saved = now; d.close(); o.onApply(changed);
       }
     });
-
-    d.addEventListener('close', () => { if (!applied && o.onCancel) o.onCancel(); });
 
     // Copy to: the Wardens that go with what is chosen in "Send to" (SchoolGroups.wardensOf), "for n/a please". Chosen
     // once, so that they can be taken out; and gone again with their schools.
@@ -5718,16 +5726,6 @@ document.addEventListener('DOMContentLoaded', function() {
       add.forEach(w => { saved.sel[w.name] = saved.sel[w.name] || { na: true }; });
       all.forEach(w => { if (saved.sel[w.name]) Object.assign(saved.sel[w.name], { out: w.out, except: w.except }); });
       offered = all.map(w => w.name);
-    };
-
-    // Chooses exactly these groups (or these names) without opening the list ([] = nobody).
-    const only = (groups, names) => {
-      const before = JSON.stringify(saved);
-      items = list();
-      now = { sel: {}, numbered: saved.numbered, naAll: false };
-      (names ? items.filter(k => names.indexOf(k.name) >= 0 && taken().indexOf(k.name) < 0) : free(groups)).forEach(tick);
-      saved = now;
-      o.onApply(before !== JSON.stringify(saved));
     };
 
     // What is chosen, to open the letter again later. A name that has left the list since is kept as a written one.
@@ -5754,12 +5752,35 @@ document.addEventListener('DOMContentLoaded', function() {
       });
       return out;
     };
+    const summary = () => grouped().map(k => (k.short || k.label) + (k.out ? ', without ' + k.out + (k.out === 1 ? ' school' : ' schools') : '') + (k.na ? ' (for n/a)' : '')).join('; ');
     return {
       state: state,
       restore: restore,
+      // The list itself as the answer to a question, not a window over it: one place to choose (user, 2 Jan 2027).
+      showIn: box => {
+        part = true;
+        now = saved;
+        if (!d.classList.contains('lt-in')) {   // who is chosen stands above the list, always in view
+          d.classList.add('lt-in');
+          const row = document.createElement('div');
+          row.className = 'lt-inrow';
+          row.append(q('.lt-pickcount'), q('.lt-pickacts'));
+          q('.lt-picklist').before(row);
+        }
+        d.setAttribute('open', '');   // not show(): that would put the cursor in the search box, and the keyboard over the list
+        box.appendChild(d);
+        q('.lt-picksearch').value = ''; say('', true);
+        draw();
+        if (SchoolGroups.on()) SchoolGroups.load().then(() => { if (d.isConnected) { const y = q('.lt-picklist').scrollTop; draw(); q('.lt-picklist').scrollTop = y; } }, err => { if (d.isConnected) say(errText(err), false); });
+      },
+      // "Next" under the list. false: an address is written that cannot be used, or nobody is chosen.
+      finish: need => {
+        if (q('.lt-pickadd input').value.trim() && !add()) return false;
+        if (need && !Object.keys(now.sel).length) { say('Choose at least one recipient.', false); return false; }
+        return true;
+      },
       open: () => {
         now = JSON.parse(JSON.stringify(saved));
-        applied = false;
         q('.lt-pickadd input').value = '';
         q('.lt-picksearch').value = ''; say('', true);
         draw();
@@ -5769,13 +5790,12 @@ document.addEventListener('DOMContentLoaded', function() {
         // Ready to type on a computer; on a phone the keyboard would hide the list.
         q(window.matchMedia('(pointer:fine)').matches ? '.lt-picksearch' : '.lt-picklist').focus();
       },
-      only: only,
       suggest: suggest,
       chosen: chosen,
       names: () => chosen().map(k => k.name),
       numbered: () => saved.numbered,
       drop: names => names.forEach(n => { delete saved.sel[n]; }),
-      summary: () => grouped().map(k => (k.short || k.label) + (k.out ? ', without ' + k.out + (k.out === 1 ? ' school' : ' schools') : '') + (k.na ? ' (for n/a)' : '')).join('; '),
+      summary: summary,
       lines: words => grouped().map(k => words(k) + (k.except || '') + (k.na ? ' for n/a please' : '')),
       out: name => (saved.sel[name] || {}).out || [],
       // Chooses the groups that a letter is addressed to, when none of its schools were taken out. Returns whether there are any.
@@ -5789,7 +5809,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
   /* ---------- Write a letter with AI: simple words in, formal letter (PDF) out ---------- */
   // opts: { fresh: true for a new letter (no original letter), steps: true when letterSteps shows the
-  //         fields one question at a time, with say() for messages, onBusy(), onPicked() (a list was applied);
+  //         fields one question at a time, with say() for messages, onBusy(), onTicked() (in a list shown in a question);
   //         linked(): documents attached by
   //         number (listed as enclosures), onDraft(): a draft is ready to check, addLabel and
   //         onKept(): the button that keeps this letter and starts another (not on a new letter) }.
@@ -5875,7 +5895,7 @@ The Principal, GSSS Tissa"></textarea></label>
     // One question at a time, the sender is on top of the list: a reply when the letter goes to nobody else.
     const toSenderOnly = () => typedTo() || (!fresh && !!i.sender && recipients() === i.sender);
     // The two pop-up lists. Under each button a short line says what is chosen.
-    const whoPick = recipientPicker(pickHost, { title: 'Select Addressee (To) Recipients', apply: 'Add selected recipients', need: opts.steps, onCancel: opts.onCancel,
+    const whoPick = recipientPicker(pickHost, { title: 'Select Addressee (To) Recipients', apply: 'Add selected recipients',
       first: opts.steps && !fresh && i.sender ? [{ name: i.sender, label: i.sender, group: 'sender' }] : null,
       // With a draft on the screen, a changed list also replaces its lines (not when nothing changed:
       // the lines may have been corrected by hand).
@@ -5887,17 +5907,17 @@ The Principal, GSSS Tissa"></textarea></label>
           $('aiDTo').value = toText(recipients());
           if (copyTo() !== copies) $('aiDCopy').value = copyTo();   // an office now written to gets no copy
         }
-        if (opts.onPicked) opts.onPicked('to');
-      } });
+      },
+      onLive: () => { copyPick.suggest(SchoolGroups.wardensOf(whoPick)); syncTo(); opts.onTicked('to'); } });
     const copyPick = recipientPicker(pickHost, { title: 'Forward a copy of letter for information to', apply: 'Add selected recipients',
-      none: opts.steps, onCancel: opts.onCancel, wardens: true,
+      wardens: true,
       endorse: true, numbered: true, extra: i.sender ? [{ name: i.sender, label: i.sender + ' (sender)', group: 'sender' }] : [],
       taken: () => typedTo() ? [] : whoPick.names(),   // an office the letter is sent to gets no copy
       onApply: changed => {
         syncTo();
         if (!$('aiDraft').hidden && changed) $('aiDCopy').value = copyTo();
-        if (opts.onPicked) opts.onPicked('copy');
-      } });
+      },
+      onLive: () => { syncTo(); opts.onTicked('copy'); } });
     $('aiWhoBtn').addEventListener('click', whoPick.open);
     $('aiCopyBtn').addEventListener('click', copyPick.open);
     // Blocks are asked only when a school or other block-level group is ticked (BPOs and BEEOs
@@ -6331,11 +6351,8 @@ The Principal, GSSS Tissa"></textarea></label>
       : (data.canUseAi ? ['way'] : []).concat(way === 'upload' ? ['file', 'kind', 'about', 'attach', 'signed']
       : ['from', 'to', 'copy', 'attach', 'say', 'check']);
     const go = step => { at = step; dlgMsg('', true); draw(); $('ltDialog').scrollTop = 0; body.querySelector('h3').focus({ preventScroll: true }); };
-    // The two lists open at once, without a question in between (user, 27 Dec 2026). The question is
-    // behind them, for a list closed without choosing, and for the blocks of the schools.
-    const openList = () => { if (at === 'to') o.ai().who.open(); else if (at === 'copy') o.ai().copy.open(); };
     const next = () => {
-      if (!changing) { const all = order(); go(all[all.indexOf(at) + 1]); openList(); return; }
+      if (!changing) { const all = order(); go(all[all.indexOf(at) + 1]); return; }
       const who = o.ai().recipients(), copy = o.ai().copyTo();
       if (who !== before.who) o.ai().putWho();
       if (copy !== before.copy) o.ai().putCopy();
@@ -6348,7 +6365,7 @@ The Principal, GSSS Tissa"></textarea></label>
     };
     const back = () => {
       if (writing || o.saving()) return true;   // wait: nothing is lost
-      if (changing) { next(); return true; }
+      if (changing) { if (at === 'to' && !o.ai().recipients()) onNext(); else next(); return true; }   // onNext says what is missing
       const all = order(), n = all.indexOf(at);
       if (n < 1) return false;
       go(all[n - 1]);
@@ -6439,27 +6456,17 @@ The Principal, GSSS Tissa"></textarea></label>
           } })));
         letterSenders().filter(x => x.canChange).slice(0, 1).forEach(x => body.appendChild(letterheadBox(x)));
       },
+      // The two lists are the questions themselves (user, 27 Dec 2026 and 2 Jan 2027): no cards beside them.
       to() {
-        const n = (data.blocks || []).length;
-        const all = [['All BEEOs', ['beeo']], ['All BPOs', ['bpo']], ['All BPOs and BEEOs', ['bpo', 'beeo']]].map(g =>
-          ({ icon: '👥', name: g[0], hint: 'All ' + n + ' blocks', tap: () => o.ai().who.only(g[1]) }));
-        const list = { icon: '📋', name: 'Choose from the list', hint: SchoolGroups.block() ? SchoolGroups.top() ? 'Only some of your schools, your own group, offices, or write an address' : 'Only GPS or another kind, one cluster, your own group, offices, or write an address' : SchoolGroups.on() ? 'Offices, one block, only GSSS or another kind, PM SHRI, CBSE, KGBV, or write an address' : 'Offices, one block, schools, or write an address', tap: () => o.ai().who.open() };
-        const my = SchoolGroups.block(), other = my && BLOCK_OFFICES.find(x => x.office(my) !== ownOfficeName());
-        const near = !my ? (SchoolGroups.on() ? [{ icon: '🏫', name: 'All schools of the district', hint: 'All ' + n + ' blocks', tap: () => o.ai().who.only([], [SchoolGroups.lineOf('Schools', '')]) }] : []) : [{ icon: '🏫', name: SchoolGroups.top() ? 'All schools under my school' : SchoolGroups.beeo() ? 'All GMS, CGPS and GPS of my block' : 'All schools of my block', hint: SchoolGroups.top() ? SchoolGroups.top().name : my + ' block', tap: () => o.ai().who.only([], [SchoolGroups.allLine()]) },
-          { icon: '👤', name: other.short + ' of my block', hint: my, tap: () => o.ai().who.only([], [other.office(my)]) }];
         ask('Who is it to?');
-        chosen(o.ai().whoText());
-        const sender = reply && reply.sender ? [{ icon: '↩️', name: 'The sender', hint: reply.sender, tap: () => o.ai().who.only(['sender']) }] : [];
-        answers(sender.concat(near, list, n && !my ? all : []));
-        if (!$('aiBlockPick').hidden) form([$('aiBlockPick')]);
-        showNext(!!o.ai().recipients(), 'Next', next);
+        o.ai().who.showIn(body);
+        form([$('aiBlockPick')]);   // seen when a block-level group is ticked
+        showNext(true, 'Next', () => { if (o.ai().who.finish(!$('aiAlso').value.trim())) next(); });
       },
       copy() {
-        ask('Forward a copy of letter for information to', 'Printed below the signature.');
-        chosen(o.ai().copyText());
-        answers([{ icon: '🚫', name: 'None', on: given.copy && !o.ai().copyText(), tap: () => o.ai().copy.only([]) },
-          { icon: '📋', name: 'Choose from the list', hint: 'Offices, BPOs, BEEOs, schools, or write an address', tap: () => o.ai().copy.open() }]);
-        showNext(!!o.ai().copyText(), 'Next', next);
+        ask('Forward a copy of letter for information to', 'Printed below the signature. Tick nobody if no copy goes to anyone.');
+        o.ai().copy.showIn(body);
+        showNext(true, 'Next', () => { if (o.ai().copy.finish()) { given.copy = true; next(); } });
       },
       original() {   // user, 27 Dec 2026. Nobody gets to see the original on the website by this.
         ask('Send a copy of the original letter with the reply?', 'It is listed under “Encl.” below the signature, and goes along when the reply is issued.');
@@ -6522,7 +6529,6 @@ The Principal, GSSS Tissa"></textarea></label>
           before = { who: o.ai().recipients(), copy: o.ai().copyTo(), enclose: $('aiEnclose').checked, points: $('aiPoints').value, lang: $('aiLang').value, by: $('aiBy').value, stale: stale };
           changing = true;
           go(b.dataset.change);
-          openList();
         });
         if (stale) {
           body.insertAdjacentHTML('beforeend', '<p class="ls-again">You changed an answer. The letter below is still the old one. To have it written again, press Change beside “Your words”.</p>');
@@ -6611,11 +6617,12 @@ The Principal, GSSS Tissa"></textarea></label>
       $('nlSend').hidden = reply ? at !== 'done' : at !== 'signed' || given.signed === undefined;
       $('nlSend').textContent = !reply ? given.signed ? 'Upload signed letter' : 'Keep in To do' : reply.noReview ? (way === 'none' ? 'Save report' : 'Save reply') : way === 'none' ? 'Send report for review' : 'Send for review/signature';
     }
-    // Apply in one of the two lists. Schools: the blocks are asked on the same screen first.
-    function picked(which) {
-      if (at !== which) return;
-      if (which === 'copy') given.copy = true;
-      if (which === 'copy' || (o.ai().recipients() && $('aiBlockPick').hidden)) next(); else go('to');
+    // A tick in one of the two lists. Schools: the blocks are asked below the list.
+    let asksBlocks = false;
+    function ticked(which) {
+      const now = at === 'to' && !$('aiBlockPick').hidden;
+      if (which === 'to' && now && !asksBlocks) requestAnimationFrame(() => $('aiBlockPick').scrollIntoView({ block: 'nearest' }));
+      asksBlocks = now;
     }
     function busyNow(on) {
       writing = on;
@@ -6625,7 +6632,6 @@ The Principal, GSSS Tissa"></textarea></label>
     $('nlBack').addEventListener('click', back);
     $('nlNext').addEventListener('click', () => onNext());
     body.addEventListener('input', ev => {
-      if (ev.target.classList.contains('aiBlock')) showNext(!!o.ai().recipients());
       if (ev.target.id === 'ltLinkText' && at === 'attach') showNext(!!ev.target.value.trim() || o.attach.names().length > 0);
     });
     $('nlFile').addEventListener('change', () => {
@@ -6633,7 +6639,7 @@ The Principal, GSSS Tissa"></textarea></label>
       if (f && f.size > 10 * 1024 * 1024) { $('nlFile').value = ''; go('file'); dlgMsg(f.name + ' is larger than 10 MB.', false); }
       else if (f && at === 'file') next(); else draw();
     });
-    const makeAi = () => o.makeAi({ onDraft: () => { stale = changing = false; go('check'); }, onBusy: busyNow, onPicked: picked, onCancel: () => { if (changing) next(); } });
+    const makeAi = () => o.makeAi({ onDraft: () => { stale = changing = false; go('check'); }, onBusy: busyNow, onTicked: ticked });
     draw();
     return { way: () => way, signed: () => given.signed, back: back,
       // An uploaded letter that waits for its signed copy, opened again from its first question.
@@ -7693,14 +7699,13 @@ const DocWindows = (function() {
 
   // ---- Delete ----
   function remove(d, can, button) {
-    if (can.stop) { page.showError(new Error(can.stop)); return; }
-    const more = can.all ? '\n\nIf it is a letter, the replies and letters written in action on it, its enclosures, its action history and the Google Form made for it are deleted with it. Answers to the form are kept too.'
-      : (can.withWhom ? '\n\nIt is with ' + can.withWhom + ' for action now. They will no longer see it.' : '') +
-      (d.enclosureOf ? '' : '\n\nIts enclosures are deleted with it, and the Google Form made for it. Answers to the form are kept too.');
+    if (can.stop && !can.all) { page.showError(new Error(can.stop)); return; }   // all: an Administrator
+    const more = can.all && can.stop ? '\n\nIt has action, a reply or an enclosure. Its action history and its enclosures are deleted with it. A reply written to it stays, and can be deleted on its own.'
+      : (can.withWhom ? '\n\nIt is with ' + can.withWhom + ' for action now. They will no longer see it.' : '') + (d.enclosureOf ? '' : '\n\nIts enclosures are deleted with it.');
     ask({ title: 'Delete this document?', name: d.title, yes: 'Delete', red: true,
-      text: 'The document leaves the website. Its files and a record of it are kept in “Deleted documents” in Google Drive, which only Administrators can open.' + more }, () => {
+      text: 'The document leaves the website. Its files and a record of it are kept for the Administrator.' + more }, () => {
       const was = button && button.textContent;
-      if (button) { button.disabled = true; button.textContent = 'Deleting…'; }   // copying its files takes some seconds
+      if (button) { button.disabled = true; button.textContent = 'Deleting…'; }
       staffRun().withSuccessHandler(result => page.done(result.message))
         .withFailureHandler(error => { if (button) { button.disabled = false; button.textContent = was; } page.showError(error); }).deleteDocument(d.id);
     });
