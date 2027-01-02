@@ -1105,6 +1105,8 @@
     },
     async getMembersPageData() {
       const all = await rpcCall('get_members_page_data');
+      // An Administrator may delete a letter that has action: only then is a letter with a "stop" removable here.
+      Object.values((all.manage || {}).can || {}).forEach(c => { if (c.remove && c.stop) c.all = true; });
       if (all.role || (all.groups || [])[0] !== 'DEOs') return all;
       return Object.assign(all, { setup: true, canEditDirectory: false });   // the DEO of a block has the new pages instead
     },
